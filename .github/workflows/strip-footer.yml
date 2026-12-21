@@ -1,0 +1,116 @@
+name: Strip tool footer
+
+# Removes tool attribution (a "Generated with/by Claude Code" footer, session links,
+# Co-Authored-By/Claude-Session trailers, the project attribution marker) that the posting
+# tool adds to PR bodies, reviews and comments written by the repository owner. Runs only
+# when such text is present, takes a few seconds, and is separate from CI. Edits made here
+# use GITHUB_TOKEN, which does not start another workflow run, so it cannot loop.
+on:
+  pull_request:
+    types: [opened, edited, reopened]
+  pull_request_review:
+    types: [submitted, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+  issue_comment:
+    types: [created, edited]
+  # Clean one older PR or issue by hand: its body, comments, reviews and review comments.
+  workflow_dispatch:
+    inputs:
+      number:
+        description: PR or issue number to clean
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: strip-footer-${{ github.event.pull_request.number || github.event.issue.number || inputs.number }}
+  cancel-in-progress: false
+
+jobs:
+  strip:
+    # Skipped (no runner, no minutes) unless the owner's text mentions claude.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.user.login == github.repository_owner && contains(github.event.pull_request.body, 'claude')) ||
+      (github.event.comment.user.login == github.repository_owner && contains(github.event.comment.body, 'claude')) ||
+      (github.event.review.user.login == github.repository_owner && contains(github.event.review.body, 'claude'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const me = context.payload.repository.owner.login;
+            const drop = [
+              /^\s*(?:🤖\s*)?_?\s*Generated (?:with|by) \[?Claude Code\]?(?:\([^)]*\))?\.?\s*_?\s*$/i,
+              /^\s*_?Requested by .*\]\(https:\/\/claude\.ai\/[^)]*\)\s*_?\s*$/i,
+              /^\s*<?https:\/\/claude\.ai\/code\/session_[\w-]+>?\s*$/i,
+              /^\s*Co-Authored-By:.*(?:Claude|anthropic\.com).*$/i,
+              /^\s*Claude-Session:.*$/i,
+            ];
+            const tidy = (lines) => {
+              while (lines.length && /^\s*(?:-{3,}|\*{3,}|_{3,})?\s*$/.test(lines[lines.length - 1])) lines.pop();
+              while (lines.length && lines[0].trim() === '') lines.shift();
+              return lines.join('\n');
+            };
+            const clean = (body) => {
+              const t = body.replace(/\r\n/g, '\n').replace(/<!--\s*claude-projects-attribution:[\s\S]*?-->[ \t]*\n?/gi, '');
+              return tidy(t.split('\n').filter((l) => !drop.some((r) => r.test(l))));
+            };
+            const fix = async (what, item, update) => {
+              if (!item || !item.body || item.user?.login !== me) return;
+              const before = item.body.replace(/\r\n/g, '\n').trimEnd();
+              const after = clean(item.body);
+              if (after === before || after.trim() === '') return;
+              try {
+                await update(after);
+                core.info(`Cleaned ${what}`);
+              } catch (e) {
+                core.warning(`Could not clean ${what}: ${e.message}`);
+              }
+            };
+            if (context.eventName === 'workflow_dispatch') {
+              const n = Number(context.payload.inputs.number);
+              const all = (fn, args) => github.paginate(fn, { owner, repo, per_page: 100, ...args });
+              const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: n });
+              await fix(`#${n} body`, issue, (body) =>
+                github.rest.issues.update({ owner, repo, issue_number: n, body }));
+              for (const c of await all(github.rest.issues.listComments, { issue_number: n })) {
+                await fix(`comment ${c.id}`, c, (body) =>
+                  github.rest.issues.updateComment({ owner, repo, comment_id: c.id, body }));
+              }
+              if (issue.pull_request) {
+                for (const r of await all(github.rest.pulls.listReviews, { pull_number: n })) {
+                  await fix(`review ${r.id}`, r, (body) =>
+                    github.rest.pulls.updateReview({ owner, repo, pull_number: n, review_id: r.id, body }));
+                }
+                for (const c of await all(github.rest.pulls.listReviewComments, { pull_number: n })) {
+                  await fix(`review comment ${c.id}`, c, (body) =>
+                    github.rest.pulls.updateReviewComment({ owner, repo, comment_id: c.id, body }));
+                }
+              }
+              return;
+            }
+            const p = context.payload;
+            const n = p.pull_request?.number ?? p.issue?.number;
+            if (p.pull_request) {
+              await fix(`PR #${n} body`, p.pull_request, (body) =>
+                github.rest.pulls.update({ owner, repo, pull_number: n, body }));
+            }
+            if (p.review) {
+              await fix(`review ${p.review.id}`, p.review, (body) =>
+                github.rest.pulls.updateReview({ owner, repo, pull_number: n, review_id: p.review.id, body }));
+            }
+            if (p.comment && context.eventName === 'pull_request_review_comment') {
+              await fix(`review comment ${p.comment.id}`, p.comment, (body) =>
+                github.rest.pulls.updateReviewComment({ owner, repo, comment_id: p.comment.id, body }));
+            } else if (p.comment) {
+              await fix(`comment ${p.comment.id}`, p.comment, (body) =>
+                github.rest.issues.updateComment({ owner, repo, comment_id: p.comment.id, body }));
+            }
