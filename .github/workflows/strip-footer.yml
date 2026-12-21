@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       number:
-        description: PR or issue number to clean
+        description: PR or issue number to clean, or "all" for every PR and issue
         required: true
 
 permissions:
@@ -39,7 +39,7 @@ jobs:
       (github.event.comment.user.login == github.repository_owner && contains(github.event.comment.body, 'claude')) ||
       (github.event.review.user.login == github.repository_owner && contains(github.event.review.body, 'claude'))
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: ${{ inputs.number == 'all' && 350 || 2 }}
     steps:
       - uses: actions/github-script@v8
         with:
@@ -68,13 +68,67 @@ jobs:
               const before = item.body.replace(/\r\n/g, '\n').trimEnd();
               const after = clean(item.body);
               if (after === before || after.trim() === '') return;
-              try {
-                await update(after);
-                core.info(`Cleaned ${what}`);
-              } catch (e) {
-                core.warning(`Could not clean ${what}: ${e.message}`);
+              for (let attempt = 0; ; attempt++) {
+                try {
+                  await update(after);
+                  core.info(`Cleaned ${what}`);
+                  // Stay under GitHub's limit on edits per minute.
+                  if (sweeping) await sleep(1000);
+                  return;
+                } catch (e) {
+                  const limited = e.status === 403 || e.status === 429;
+                  if (!limited || attempt >= 5) {
+                    core.warning(`Could not clean ${what}: ${e.message}`);
+                    return;
+                  }
+                  const wait = Number(e.response?.headers?.['retry-after'] || 60) * 1000;
+                  core.info(`Edit limit reached, waiting ${wait / 1000}s`);
+                  await sleep(wait);
+                }
               }
             };
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            const sweeping = context.eventName === 'workflow_dispatch' && context.payload.inputs.number === 'all';
+            if (sweeping) {
+              // Every issue and PR in the repository. Safe to run again: clean text is left alone.
+              let left = 1000, reset = 0;
+              github.hook.after('request', async (res) => {
+                left = Number(res.headers['x-ratelimit-remaining'] ?? left);
+                reset = Number(res.headers['x-ratelimit-reset'] ?? reset);
+              });
+              github.hook.before('request', async () => {
+                if (left > 25) return;
+                const ms = reset * 1000 - Date.now() + 5000;
+                if (ms > 0) {
+                  core.info(`API limit reached, waiting ${Math.ceil(ms / 60000)} min`);
+                  await sleep(ms);
+                }
+                left = 1000;
+              });
+              const page = (fn, args) => github.paginate(fn, { owner, repo, per_page: 100, ...args });
+              const items = await page(github.rest.issues.listForRepo, { state: 'all' });
+              core.info(`${items.length} issues and PRs`);
+              for (const i of items) {
+                await fix(`#${i.number} body`, i, (body) =>
+                  github.rest.issues.update({ owner, repo, issue_number: i.number, body }));
+              }
+              for (const c of await page(github.rest.issues.listCommentsForRepo, {})) {
+                await fix(`comment ${c.id}`, c, (body) =>
+                  github.rest.issues.updateComment({ owner, repo, comment_id: c.id, body }));
+              }
+              for (const c of await page(github.rest.pulls.listReviewCommentsForRepo, {})) {
+                await fix(`review comment ${c.id}`, c, (body) =>
+                  github.rest.pulls.updateReviewComment({ owner, repo, comment_id: c.id, body }));
+              }
+              for (const i of items.filter((i) => i.pull_request)) {
+                for (const r of await page(github.rest.pulls.listReviews, { pull_number: i.number })) {
+                  await fix(`review ${r.id} on #${i.number}`, r, (body) =>
+                    github.rest.pulls.updateReview({ owner, repo, pull_number: i.number, review_id: r.id, body }));
+                }
+              }
+              core.info('Sweep done');
+              return;
+            }
             if (context.eventName === 'workflow_dispatch') {
               const n = Number(context.payload.inputs.number);
               const all = (fn, args) => github.paginate(fn, { owner, repo, per_page: 100, ...args });
