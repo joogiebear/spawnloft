@@ -179,8 +179,9 @@ pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
     let answers = crate::java_needs::for_picker(&layout.data_root, &versions);
     let mut downloads = Map::new();
     for (v, n) in versions.iter().zip(answers) {
-        // only the links that differ from `download`, which the page falls back on
-        if let Some(n) = n.filter(|n| java::download_url_for_major(*n) != java::DOWNLOAD_URL) {
+        // a link only for a Java newer than `download`'s, which the page falls back on and
+        // which runs every older version's server too
+        if let Some(n) = n.filter(|n| *n > java::RECOMMENDED_MAJOR) {
             downloads.insert(n.to_string(), json!(java::download_url_for_major(n)));
         }
         needs.insert((*v).to_string(), json!(n));
@@ -193,7 +194,7 @@ pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
         "have": best.and_then(|b| b.probe.major),
         "download": java::DOWNLOAD_URL,
     });
-    // the page's "Get Java N" link for a Java other than 25, when any version here needs one
+    // the page's "Get Java N" link for a Java newer than 25, when any version here needs one
     if !downloads.is_empty() {
         answer["downloads"] = Value::Object(downloads);
     }
