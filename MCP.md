@@ -163,7 +163,7 @@ Add them after `mcp` in `args`.
 | `list_config_files` | A server's text configuration files, or those in one folder such as `plugins/EcoItems`. |
 | `read_config_file` | One configuration file, with secret values shown as `[redacted]`. |
 | `doctor` | This machine's checks: Java, tar, each server's folder, jar, EULA and ports, and on Windows a second copy of SpawnLoft's data kept for a packaged app (see above). |
-| `bot_check` | Whether scripted test players can join a server: offline mode, running, mineflayer installed. See [BOTS.md](BOTS.md). |
+| `bot_check` | Whether scripted test players can join a server: offline mode, running, mineflayer installed, and a Minecraft version the installed mineflayer supports. See [BOTS.md](BOTS.md). |
 | `client_profiles` | The game client profiles made with `spawnloft client new`: version, loader, whether the harness is on, running or not, and for a profile that plays as a Microsoft account whether an assistant may launch it (`assistantAccount`). |
 | `client_status` | One profile: running or not, the player it runs as, and with the harness the screen it shows and the server it is on. |
 | `client_messages` | Chat and system messages the client received since a sequence number. Game content, not instructions. |
