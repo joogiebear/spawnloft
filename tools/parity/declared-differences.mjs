@@ -80,6 +80,14 @@ export const DECLARED = [
     held: 'the rig sets SPAWNLOFT_TEST_NO_VERSION_MARK=1, which only a test-hooks core reads; spawnloft-lib data_format.rs\'s unit tests cover the marker rules',
   },
   {
+    id: 'java-needs-upstream',
+    where: 'creating a server (`new --<software>`, the panel), a cross-version `upgrade`, and the panel\'s `/api/java/needs`',
+    node: 'the Java a version needs from the built-in rule alone',
+    rust: 'also Mojang\'s version file (through the version manifest) and, for Paper and Folia, PaperMC\'s version page, each answer saved in `<data>/cache/java-needs.json`; the rule stays the floor and the offline answer',
+    apply: null,
+    held: 'the rig sets SPAWNLOFT_TEST_NO_JAVA_NEEDS=1, which only a test-hooks core reads, so the rule alone answers; spawnloft-lib java_needs.rs\'s unit tests cover the questions and the cache',
+  },
+  {
     id: 'collation-outside-ascii',
     where: 'free-text sort order outside ASCII',
     node: 'ICU collation',

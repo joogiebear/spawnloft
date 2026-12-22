@@ -204,7 +204,18 @@ fn ask_papermc(project: &str, mc: &str, fetch: FetchJson<'_>) -> Option<u32> {
 /// saved answers, then upstream for any source not yet saved, then the rule. Never an error: a
 /// source that is offline, slow or answers nonsense is skipped and the rule decides.
 pub fn needs_for(data_root: &str, mc: Option<&str>, software: &str) -> Option<u32> {
+    if held_by_the_rig() {
+        return known(data_root, mc, software);
+    }
     needs_for_with(data_root, mc, software, &fetch_within_limit)
+}
+
+/// The parity rig's test-hooks build asks nothing upstream when `SPAWNLOFT_TEST_NO_JAVA_NEEDS=1`:
+/// the frozen Node records never made these requests or wrote the cache (declared difference
+/// `java-needs-upstream`). This module's unit tests cover the questions and the cache.
+fn held_by_the_rig() -> bool {
+    cfg!(feature = "test-hooks")
+        && std::env::var_os("SPAWNLOFT_TEST_NO_JAVA_NEEDS").is_some_and(|v| v == "1")
 }
 
 /// [`needs_for`] with the fetch given, for tests.
@@ -305,6 +316,12 @@ pub fn needs_for_here(mc: Option<&str>, software: &str) -> Option<u32> {
 /// answer or the rule, raised to the highest answer saved for any version at or below it. Java
 /// requirements have only ever gone up between versions, which is what makes one question enough.
 pub fn for_picker(data_root: &str, versions: &[&str]) -> Vec<Option<u32>> {
+    if held_by_the_rig() {
+        let offline = |_: &str, label: &str| -> Result<Value, Failure> {
+            Err(Failure::user(format!("{label} is not asked in the parity rig")))
+        };
+        return for_picker_with(data_root, versions, &offline);
+    }
     for_picker_with(data_root, versions, &fetch_within_limit)
 }
 
