@@ -35,9 +35,8 @@ pub fn bot_check(call: &Call<'_>, args: &Args) -> Result<Out, Failure> {
         "minecraftVersion": res.version,
         "mineflayer": host.as_ref().map(|h| h.version.clone()),
         "maxBots": bots::MAX_BOTS,
-        "supported": support.as_ref().map(|s| s.supported),
-        "supportedUpTo": support.as_ref().map(|s| s.latest.clone()),
     });
+    let data = bots::with_support(data, support.as_ref());
     let text = if ok {
         let version = match res.version.as_deref() {
             Some(v) if !v.is_empty() => format!(" (Minecraft {v})"),

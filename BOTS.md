@@ -59,9 +59,11 @@ library (mineflayer 4.39.0) does not support yet. Test on a server running Minec
 older for now.
 ```
 
-`bot run` refuses with the same words, and so do the MCP tools. With `--json`, `bot check` adds
-`supported` (true, false, or null when the library could not be asked) and `supportedUpTo` (the
-newest version it names). A plugin that does not depend on the newest game version can be tested
+`bot run` refuses with the same words, and so do the MCP tools. The two versions in the message
+are the ones the library names; patch releases that speak the same protocol (26.1.2 here) work
+too. With `--json`, `bot check` adds `supported` and `supportedUpTo` (the newest version the
+library names) whenever the library answered; they are left out when it was not asked, for
+example because the server is not running or mineflayer is not installed. A plugin that does not depend on the newest game version can be tested
 on a server of a supported one in the meantime.
 
 ## A scenario

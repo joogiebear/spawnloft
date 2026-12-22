@@ -61,7 +61,13 @@ function versionSupport(dir, version, server) {
     const { latestSupportedVersion: latest, oldestSupportedVersion: oldest } = fromMineflayer('./lib/version')
     const mineflayer = fromHost('mineflayer/package.json').version
     if (![latest, oldest, mineflayer, version].every((v) => typeof v === 'string' && v && v.length <= 64)) return null
-    const data = mcData(version)?.version
+    // as minecraft-protocol does before it connects: the version whose data stands for this one
+    // (1.8 is 1.8.8), which is the one mineflayer's own range check then sees
+    const data = mcData(mcData(version)?.version.minecraftVersion)?.version
+    // a version the library answers with a neighbour's protocol number (1.21.7 with 1.21.6's)
+    // may or may not get in: nothing is claimed either way
+    const own = mcData.versionsByMinecraftVersion.pc[version]?.version
+    if (data && own !== undefined && own !== data.version) return null
     const newest = mcData.versionsByMinecraftVersion.pc[latest]?.version
     let reason = null
     if (!data) reason = isAfter(version, latest) ? 'newer' : 'unknown'

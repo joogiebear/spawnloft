@@ -766,6 +766,16 @@ pub struct Support {
     pub message: Option<String>,
 }
 
+/// A check's record with `supported` and `supportedUpTo` added, when the library answered. They
+/// are left out when it was not asked or gave no answer, so their absence claims nothing.
+pub fn with_support(mut data: Value, support: Option<&Support>) -> Value {
+    if let (Value::Object(m), Some(s)) = (&mut data, support) {
+        m.insert("supported".into(), json!(s.supported));
+        m.insert("supportedUpTo".into(), json!(s.latest));
+    }
+    data
+}
+
 /// How long the host may take to say which versions it supports.
 const SUPPORT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most of the host's answer that is read.
@@ -1787,6 +1797,22 @@ mod tests {
         assert_eq!(parse_support(&long), None);
     }
 
+    #[test]
+    fn a_check_record_gains_support_only_when_the_library_answered() {
+        let data = json!({ "name": "t", "maxBots": 5 });
+        assert_eq!(with_support(data.clone(), None), data);
+        let s = Support {
+            supported: false,
+            latest: "26.1".into(),
+            oldest: "1.8.8".into(),
+            message: Some("m".into()),
+        };
+        assert_eq!(
+            with_support(data, Some(&s)).to_string(),
+            r#"{"name":"t","maxBots":5,"supported":false,"supportedUpTo":"26.1"}"#
+        );
+    }
+
     /// A host folder holding a stand-in mineflayer and minecraft-data that know 1.8.8 to 26.1.
     fn fake_library(root: &Path) -> String {
         let mf = root.join("node_modules").join("mineflayer");
@@ -1814,11 +1840,16 @@ mod tests {
         // what mineflayer was tested with
         std::fs::write(
             data.join("index.js"),
-            r#"const known = { '1.7.10': 5, '1.8.8': 47, '1.21.11': 774, '26.1': 775, '26.1.2': 775, '26.2': 776 }
+            r#"const known = { '1.7.10': 5, '1.8': 47, '1.8.8': 47, '1.21.6': 771, '1.21.7': 772, '1.21.11': 774, '26.1': 775, '26.1.2': 775, '26.2': 776 }
+// the version whose data answers for another, as the real library has it: 1.8 is served by
+// 1.8.8's data, and 1.21.7 by 1.21.6's although its protocol number is its own
+const servedBy = { '1.8': '1.8.8', '1.21.7': '1.21.6', '26.1.2': '26.1' }
 const rank = (v) => Object.keys(known).indexOf(v)
-const mcData = (v) => (v in known
-  ? { version: { version: known[v], minecraftVersion: v, '>': (o) => rank(v) > rank(o), '<': (o) => rank(v) < rank(o) } }
-  : null)
+const mcData = (asked) => {
+  if (!(asked in known)) return null
+  const v = servedBy[asked] ?? asked
+  return { version: { version: known[v], minecraftVersion: v, '>': (o) => rank(v) > rank(o), '<': (o) => rank(v) < rank(o) } }
+}
 mcData.versionsByMinecraftVersion = { pc: Object.fromEntries(Object.entries(known).map(([k, n]) => [k, { version: n }])) }
 module.exports = mcData
 "#,
@@ -1839,7 +1870,8 @@ module.exports = mcData
         std::fs::write(&script, HOST_SCRIPT).unwrap();
         let ask = |version: &str| version_support_with(&node, &script, &dir, "bt", version);
 
-        for fine in ["1.8.8", "1.21.11", "26.1", "26.1.2"] {
+        // 1.8 is served by 1.8.8's data, so it is in range although it sorts before the oldest
+        for fine in ["1.8", "1.8.8", "1.21.11", "26.1", "26.1.2"] {
             let s = ask(fine).unwrap();
             assert!(s.supported && s.message.is_none(), "{fine}");
             assert_eq!((s.latest.as_str(), s.oldest.as_str()), ("26.1", "1.8.8"));
@@ -1859,6 +1891,8 @@ module.exports = mcData
         );
         let odd = ask("25w14a").unwrap();
         assert!(!odd.supported && odd.message.unwrap().contains("does not support. Test"));
+        // answered with a neighbour's protocol number: no claim either way
+        assert_eq!(ask("1.21.7"), None);
         // a library that cannot be asked claims nothing
         let empty = scratch("supports-empty");
         assert_eq!(

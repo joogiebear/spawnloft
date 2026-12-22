@@ -97,9 +97,8 @@ pub fn bot(ctx: &mut Ctx<'_>) -> Result<(), Failure> {
                     "minecraftVersion": res.version,
                     "mineflayer": have.as_ref().map(|h| h.version.clone()),
                     "maxBots": bots::MAX_BOTS,
-                    "supported": support.as_ref().map(|s| s.supported),
-                    "supportedUpTo": support.as_ref().map(|s| s.latest.clone()),
                 });
+                let data = bots::with_support(data, support.as_ref());
                 let line = match problems.first() {
                     None => json_line("bot", Some(&data), None),
                     Some(first) => envelope_with_error(&data, "BOTS_REFUSED", json!(first)),
@@ -247,7 +246,7 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(
             out,
-            "{\"schemaVersion\":1,\"command\":\"bot\",\"ok\":false,\"data\":{\"name\":\"offline\",\"ok\":false,\"problems\":[\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\",\"mineflayer is not installed yet: run \\\"spawnloft bot setup\\\" (about 500 MB)\"],\"warnings\":[],\"minecraftVersion\":\"1.21.4\",\"mineflayer\":null,\"maxBots\":5,\"supported\":null,\"supportedUpTo\":null},\"error\":{\"code\":\"BOTS_REFUSED\",\"message\":\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\"}}\n"
+            "{\"schemaVersion\":1,\"command\":\"bot\",\"ok\":false,\"data\":{\"name\":\"offline\",\"ok\":false,\"problems\":[\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\",\"mineflayer is not installed yet: run \\\"spawnloft bot setup\\\" (about 500 MB)\"],\"warnings\":[],\"minecraftVersion\":\"1.21.4\",\"mineflayer\":null,\"maxBots\":5},\"error\":{\"code\":\"BOTS_REFUSED\",\"message\":\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\"}}\n"
         );
 
         // a scenario that cannot be read: one envelope, exit 1, before any server is touched
