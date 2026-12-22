@@ -177,7 +177,11 @@ pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
         .take(500)
         .collect();
     let answers = crate::java_needs::for_picker(&layout.data_root, &versions);
+    let mut downloads = Map::new();
     for (v, n) in versions.iter().zip(answers) {
+        if let Some(n) = n {
+            downloads.insert(n.to_string(), json!(java::download_url_for_major(n)));
+        }
         needs.insert((*v).to_string(), json!(n));
     }
     let mut ordered = Value::Object(needs);
@@ -187,6 +191,8 @@ pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
         "needs": ordered,
         "have": best.and_then(|b| b.probe.major),
         "download": java::DOWNLOAD_URL,
+        // the page's "Get Java N" link, by the Java each version needs
+        "downloads": Value::Object(downloads),
     }))
 }
 

@@ -62,12 +62,25 @@ fn read_all(data_root: &str) -> Map<String, Value> {
     }
 }
 
-/// The highest believable answer saved for `mc`, from any source.
-fn saved_in(all: &Map<String, Value>, mc: &str) -> Option<u32> {
-    match all.get(mc) {
-        Some(Value::Object(by_source)) => by_source.values().filter_map(|v| accept(Some(v))).max(),
-        _ => None,
+/// The sources that speak for `software`: Mojang for every type, PaperMC too for its own.
+fn sources_for(software: &str) -> Vec<&str> {
+    let mut sources = vec!["mojang"];
+    if matches!(software, "paper" | "folia") {
+        sources.push(software);
     }
+    sources
+}
+
+/// The highest believable answer saved for `mc` from the sources that speak for `software`, so
+/// PaperMC's number never decides for a Vanilla or Purpur server.
+fn saved_in(all: &Map<String, Value>, mc: &str, software: &str) -> Option<u32> {
+    let Some(Value::Object(by_source)) = all.get(mc) else {
+        return None;
+    };
+    sources_for(software)
+        .into_iter()
+        .filter_map(|s| accept(by_source.get(s)))
+        .max()
 }
 
 /// The rule's answer raised by any upstream one, never lowered.
@@ -79,17 +92,44 @@ fn trimmed(mc: Option<&str>) -> Option<&str> {
     Some(js::trim(mc?)).filter(|m| !m.is_empty())
 }
 
+/// The saved answers, read once for many questions (a list of hundreds of versions).
+#[derive(Debug, Clone, Default)]
+pub struct Saved(Map<String, Value>);
+
+impl Saved {
+    pub fn read(data_root: &str) -> Saved {
+        Saved(read_all(data_root))
+    }
+
+    /// The saved answer or the rule for `mc` on `software` (`""` when the type is not known:
+    /// Mojang's answer alone).
+    pub fn known(&self, mc: Option<&str>, software: &str) -> Option<u32> {
+        let rule = java::required_major(mc);
+        let Some(mc) = trimmed(mc) else { return rule };
+        combine(rule, [saved_in(&self.0, mc, software)])
+    }
+}
+
 /// The saved answer or the rule, with no network: what a start, the server list and the doctor
 /// use.
-pub fn known(data_root: &str, mc: Option<&str>) -> Option<u32> {
-    let rule = java::required_major(mc);
-    let Some(mc) = trimmed(mc) else { return rule };
-    combine(rule, [saved_in(&read_all(data_root), mc)])
+pub fn known(data_root: &str, mc: Option<&str>, software: &str) -> Option<u32> {
+    Saved::read(data_root).known(mc, software)
 }
 
 /// [`known`] for the data root this process uses.
-pub fn known_here(mc: Option<&str>) -> Option<u32> {
-    known(&crate::paths::resolve_data_root().to_string_lossy(), mc)
+pub fn known_here(mc: Option<&str>, software: &str) -> Option<u32> {
+    known(&crate::paths::resolve_data_root().to_string_lossy(), mc, software)
+}
+
+/// The software a server record runs, as [`needs_for`] names it: its `loader`, else the prefix
+/// of a jar SpawnLoft named.
+pub fn software_of(inst: &crate::registry::Instance) -> String {
+    match inst.get("loader").and_then(Value::as_str) {
+        Some(l) if !l.is_empty() => l.to_string(),
+        _ => crate::upgrade::parse_server_jar(inst.get("jar"))
+            .map(|j| j.software.to_string())
+            .unwrap_or_default(),
+    }
 }
 
 // When a question last failed in this process, by data root, source and version.
@@ -184,12 +224,8 @@ pub fn needs_for_with(
         Some(Value::Object(m)) => m.clone(),
         _ => Map::new(),
     };
-    let mut sources = vec!["mojang"];
-    if matches!(software, "paper" | "folia") {
-        sources.push(software);
-    }
     let mut learned = false;
-    for source in sources {
+    for source in sources_for(software) {
         if accept(entry.get(source)).is_some() {
             continue;
         }
@@ -210,13 +246,53 @@ pub fn needs_for_with(
             None => note_failure(&key),
         }
     }
-    let answer = combine(rule, entry.values().map(|v| accept(Some(v))));
+    let answer = combine(
+        rule,
+        sources_for(software).into_iter().map(|s| accept(entry.get(s))),
+    );
     if learned {
-        all.insert(mc.to_string(), Value::Object(entry));
+        // read again: another create may have saved answers while this one was asking
+        all = read_all(data_root);
+        let fresh = match all.get_mut(mc) {
+            Some(Value::Object(m)) => m,
+            _ => {
+                all.insert(mc.to_string(), Value::Object(Map::new()));
+                match all.get_mut(mc) {
+                    Some(Value::Object(m)) => m,
+                    _ => unreachable!("just inserted"),
+                }
+            }
+        };
+        for (k, v) in entry {
+            fresh.insert(k, v);
+        }
         // a cache that cannot be written only means asking again next time
-        let _ = crate::fsx::write_json(&cache_file(data_root), &Value::Object(all));
+        let _ = write_cache(data_root, &Value::Object(all));
     }
     answer
+}
+
+/// The cache written through a temp file of this writer's own and a rename, so two creates
+/// saving at once never share a temp file and a reader never sees half a file.
+fn write_cache(data_root: &str, all: &Value) -> std::io::Result<()> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let file = cache_file(data_root);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut text = serde_json::to_string_pretty(all).map_err(std::io::Error::other)?;
+    text.push('\n');
+    let tmp = file.with_extension(format!(
+        "json.{}-{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    std::fs::write(&tmp, text)?;
+    let done = crate::fsx::rename_over(&tmp, &file);
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 /// [`needs_for`] for the data root this process uses.
@@ -246,13 +322,13 @@ pub fn for_picker_with(data_root: &str, versions: &[&str], fetch: FetchJson<'_>)
     let floors: Vec<(&str, u32)> = all
         .keys()
         .filter(|k| java::required_major(Some(k)).is_some())
-        .filter_map(|k| saved_in(&all, k).map(|n| (k.as_str(), n)))
+        .filter_map(|k| saved_in(&all, k, "").map(|n| (k.as_str(), n)))
         .collect();
     versions
         .iter()
         .map(|v| {
             let rule = java::required_major(Some(v));
-            let own = trimmed(Some(v)).and_then(|m| saved_in(&all, m));
+            let own = trimmed(Some(v)).and_then(|m| saved_in(&all, m, ""));
             let floor = rule.and_then(|_| {
                 floors
                     .iter()
@@ -332,12 +408,15 @@ mod tests {
         assert_eq!(saved["27.1"], json!({ "mojang": 29, "paper": 30 }));
 
         // a saved answer is used with the network gone, by a start and by a create
-        assert_eq!(known(&d, Some("27.1")), Some(30));
-        assert_eq!(known(&d, Some(" 27.1 ")), Some(30));
+        assert_eq!(known(&d, Some("27.1"), "paper"), Some(30));
+        assert_eq!(known(&d, Some(" 27.1 "), "folia"), Some(29));
         assert_eq!(needs_for_with(&d, Some("27.1"), "paper", &offline), Some(30));
+        // PaperMC's number speaks for Paper only
+        assert_eq!(known(&d, Some("27.1"), "purpur"), Some(29));
+        assert_eq!(known(&d, Some("27.1"), ""), Some(29));
         // nothing saved: the rule
-        assert_eq!(known(&d, Some("1.20.4")), Some(17));
-        assert_eq!(known(&d, None), None);
+        assert_eq!(known(&d, Some("1.20.4"), "vanilla"), Some(17));
+        assert_eq!(known(&d, None, "vanilla"), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -354,7 +433,7 @@ mod tests {
             needs_for_with(&d, Some("26.5-snapshot-1"), "vanilla", &up),
             Some(25)
         );
-        assert_eq!(known(&d, Some("25w14a")), Some(21));
+        assert_eq!(known(&d, Some("25w14a"), "vanilla"), Some(21));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -376,13 +455,13 @@ mod tests {
         }
         // 21 is a whole number in range, but below the rule's 25: the rule stands
         assert_eq!(needs_for_with(&d, Some("26.1"), "vanilla", &up), Some(25));
-        assert_eq!(known(&d, Some("26.1")), Some(25));
+        assert_eq!(known(&d, Some("26.1"), "vanilla"), Some(25));
         // a hand-edited cache cannot lower the rule either
         std::fs::write(cache_file(&d), r#"{"26.2":{"mojang":8},"26.3":{"mojang":"x"}}"#).unwrap();
-        assert_eq!(known(&d, Some("26.2")), Some(25));
-        assert_eq!(known(&d, Some("26.3")), Some(25));
+        assert_eq!(known(&d, Some("26.2"), "vanilla"), Some(25));
+        assert_eq!(known(&d, Some("26.3"), "vanilla"), Some(25));
         std::fs::write(cache_file(&d), "not json").unwrap();
-        assert_eq!(known(&d, Some("26.3")), Some(25));
+        assert_eq!(known(&d, Some("26.3"), "vanilla"), Some(25));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -406,6 +485,31 @@ mod tests {
         let d = temp("unsafe");
         let fetch = |url: &str, _: &str| -> Result<Value, Failure> { panic!("asked {url}") };
         assert_eq!(needs_for_with(&d, Some("../26.1"), "paper", &fetch), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_create_saved_meanwhile() {
+        let d = temp("merge");
+        let root = d.clone();
+        // while 27.1 is being asked about, another create saves 27.2
+        let fetch = move |url: &str, label: &str| -> Result<Value, Failure> {
+            if url == meta::MANIFEST_URL {
+                write_cache(&root, &json!({ "27.2": { "mojang": 30 } })).unwrap();
+                return Ok(
+                    json!({ "versions": [{ "id": "27.1", "url": format!("{VERSION_URL}27.1.json") }] }),
+                );
+            }
+            if url.starts_with(VERSION_URL) {
+                return Ok(json!({ "javaVersion": { "majorVersion": 29 } }));
+            }
+            Err(Failure::user(format!("could not reach {label}")))
+        };
+        assert_eq!(needs_for_with(&d, Some("27.1"), "vanilla", &fetch), Some(29));
+        assert_eq!(known(&d, Some("27.2"), "vanilla"), Some(30));
+        assert_eq!(known(&d, Some("27.1"), "vanilla"), Some(29));
+        let names = crate::fsx::readdir_names(&Path::new(&d).join("cache")).unwrap();
+        assert_eq!(names, ["java-needs.json"], "no temp file left");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

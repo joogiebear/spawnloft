@@ -339,7 +339,8 @@ fn ensure_java(layout: &Layout, inst: Instance, force: bool) -> Result<Instance,
     }
     let mc = crate::plugins::mc_version_of(&inst);
     // the saved answer or the rule: a start never waits on the network for this
-    let needs = crate::java_needs::known(&layout.data_root, mc.as_deref());
+    let software = crate::java_needs::software_of(&inst);
+    let needs = crate::java_needs::known(&layout.data_root, mc.as_deref(), &software);
     let state = java::probe(&bin);
     let mc_text = mc.clone().unwrap_or_else(|| "null".into());
     if state.found {
@@ -377,7 +378,7 @@ fn ensure_java(layout: &Layout, inst: Instance, force: bool) -> Result<Instance,
         _ => Err(Failure::user(format!(
             "\"{}\" could not start: Java was not found on PATH or in the usual install folders.\n  Install it from {} - then restart SpawnLoft, which reads PATH once at launch.",
             inst.name,
-            java::DOWNLOAD_URL
+            needs.map_or_else(|| java::DOWNLOAD_URL.to_string(), java::download_url_for_major)
         ))),
     }
 }

@@ -25,6 +25,7 @@ pub fn check_client_profiles(paths: &Paths, repair: bool, javas: &[Option<u32>])
     let mut notes = Vec::new();
     let os = super::rules::current_os();
 
+    let saved = crate::java_needs::Saved::read(&paths.data_root());
     for p in profiles::list(paths)? {
         let name = p.name();
         let prefix = format!("client {name}: ");
@@ -33,7 +34,7 @@ pub fn check_client_profiles(paths: &Paths, repair: bool, javas: &[Option<u32>])
 
         // A pinned Java is used as given, so only its presence is checked; the probe's list
         // decides otherwise.
-        let needs = crate::java_needs::known_here(Some(&mc_text(p.get("mc"))));
+        let needs = saved.known(Some(&mc_text(p.get("mc"))), "");
         let pinned = p.get("java");
         let found = |needs: u32| javas.iter().any(|j| j.is_some_and(|m| m >= needs));
         if pinned.is_some_and(|j| j == "mojang") {
@@ -51,13 +52,13 @@ pub fn check_client_profiles(paths: &Paths, repair: bool, javas: &[Option<u32>])
             if runtime::platform_key(&os.name, &os.arch).is_none() {
                 problems.push(format!(
                     "{prefix}Minecraft {mc} needs Java {needs} or newer and none was found. {}",
-                    java::DOWNLOAD_URL
+                    java::download_url_for_major(needs)
                 ));
             } else {
                 // the launch downloads Mojang's own runtime when nothing installed fits
                 notes.push(format!(
                     "{prefix}Minecraft {mc} needs Java {needs} or newer and none is installed; the first launch downloads Mojang's (or install one: {})",
-                    java::DOWNLOAD_URL
+                    java::download_url_for_major(needs)
                 ));
             }
         }

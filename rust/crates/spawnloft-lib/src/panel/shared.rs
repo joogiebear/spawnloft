@@ -45,7 +45,8 @@ pub fn safe_instance(row: &Instance) -> Result<Value, Failure> {
     safe.insert(
         "javaNeeds".into(),
         json!(crate::java_needs::known_here(
-            plugins::mc_version_of(row).as_deref()
+            plugins::mc_version_of(row).as_deref(),
+            &crate::java_needs::software_of(row),
         )),
     );
     // what it would launch with if it had no Java arguments of its own
