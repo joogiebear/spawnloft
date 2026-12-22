@@ -228,7 +228,7 @@ fn real_loaders(paths: &Paths) -> Vec<Loader<'_>> {
                         }
                         Ok(Some((
                             builds[0].text(),
-                            fabric::pick("quilt", &builds, None)?.text(),
+                            fabric::quilt_default(mc, &builds, &default_fetch)?.text(),
                         )))
                     }),
                     ensure: Box::new(move |mc, build| {
@@ -1333,6 +1333,24 @@ mod tests {
         )));
         assert!(!passes(&fail("names a download at", Some("loader-host-refused"))));
         assert!(!passes(&fail("spec 2", Some("loader-installer-unknown"))));
+    }
+
+    #[test]
+    fn quilt_answering_404_for_a_version_it_never_built_is_a_note_a_moved_list_is_drift() {
+        let answering = |status: u16, list_up: bool| {
+            move |url: &str, label: &str| -> Result<Value, Failure> {
+                if url.ends_with("/versions/loader") && list_up {
+                    return Ok(json!([{ "version": "0.30.2" }]));
+                }
+                Err(Failure::user(format!("{label} answered {status}")))
+            }
+        };
+        let not_built = fabric::quilt_builds("26.4", &answering(404, true)).unwrap_err();
+        assert!(passes(&not_built), "{}", not_built.message());
+        let moved = fabric::quilt_builds("26.4", &answering(404, false)).unwrap_err();
+        assert!(!passes(&moved), "{}", moved.message());
+        let gone = fabric::quilt_builds("26.4", &answering(410, true)).unwrap_err();
+        assert!(!passes(&gone), "{}", gone.message());
     }
 
     // ---- the signed harness list ---------------------------------------------------------------

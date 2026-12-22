@@ -79,6 +79,15 @@ pub fn bot(ctx: &mut Ctx<'_>) -> Result<(), Failure> {
             if let Some(p) = bots::host_node_problem() {
                 problems.push(p);
             }
+            // asked only once the server itself would take bots: the library is loaded to answer
+            let support = if problems.is_empty() {
+                bots::version_support(ctx.layout, name, res.version.as_deref())
+            } else {
+                None
+            };
+            if let Some(message) = support.as_ref().and_then(|s| s.message.clone()) {
+                problems.push(message);
+            }
             if is_true(ctx.args.get("json")) {
                 let data = json!({
                     "name": name,
@@ -89,6 +98,7 @@ pub fn bot(ctx: &mut Ctx<'_>) -> Result<(), Failure> {
                     "mineflayer": have.as_ref().map(|h| h.version.clone()),
                     "maxBots": bots::MAX_BOTS,
                 });
+                let data = bots::with_support(data, support.as_ref());
                 let line = match problems.first() {
                     None => json_line("bot", Some(&data), None),
                     Some(first) => envelope_with_error(&data, "BOTS_REFUSED", json!(first)),
