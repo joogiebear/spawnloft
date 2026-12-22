@@ -206,6 +206,43 @@ pub fn quilt_builds(mc: &str, fetch: FetchJson<'_>) -> Result<Vec<Build>, Failur
     Ok(out)
 }
 
+fn quilt_profile_url(mc: &str, loader: &str) -> String {
+    format!(
+        "{}/versions/loader/{}/{}/profile/json",
+        super::loaders::QUILT_META,
+        enc(mc),
+        enc(loader)
+    )
+}
+
+fn quilt_profile_label(mc: &str, loader: &str) -> String {
+    format!("Quilt profile for {mc} with loader {loader}")
+}
+
+/// The Quilt build a setup gets when none is asked for. Quilt lists every loader for every
+/// version, so the newest stable one ([`pick`]) may have no profile for a new Minecraft version
+/// (0.30.2 answers 404 for 26.4.1, where 0.31.0-beta.9 works). Its profile is asked for first;
+/// on a 404 the newest build is tried, and taken if Quilt serves a profile for it. Anything else
+/// (a host that does not answer) keeps the stable pick, whose set-up then says what went wrong.
+pub fn quilt_default(mc: &str, builds: &[Build], fetch: FetchJson<'_>) -> Result<Build, Failure> {
+    let stable = pick("quilt", builds, None)?;
+    let Some(newest) = builds.first().filter(|b| b.version != stable.version) else {
+        return Ok(stable);
+    };
+    let safe = game_id(mc)?;
+    let missing = |b: &Build| {
+        let label = quilt_profile_label(safe, &b.text());
+        matches!(
+            fetch(&quilt_profile_url(safe, &b.text()), &label),
+            Err(e) if e.message() == format!("{label} answered 404")
+        )
+    };
+    if missing(&stable) && !missing(newest) {
+        return Ok(newest.clone());
+    }
+    Ok(stable)
+}
+
 /// `pickLoader` / `pickQuilt`: the build asked for, else the newest stable one, else the newest.
 pub fn pick(loader: &str, builds: &[Build], wanted: Option<&str>) -> Result<Build, Failure> {
     let quilt = loader == "quilt";
@@ -401,13 +438,8 @@ pub fn ensure_quilt_profile(
         return Ok(id);
     }
     let mut json = fetch(
-        &format!(
-            "{}/versions/loader/{}/{}/profile/json",
-            super::loaders::QUILT_META,
-            enc(safe_mc),
-            enc(&safe_loader)
-        ),
-        &format!("Quilt profile for {safe_mc} with loader {safe_loader}"),
+        &quilt_profile_url(safe_mc, &safe_loader),
+        &quilt_profile_label(safe_mc, &safe_loader),
     )?;
     let got = prop(Some(&json), "id");
     if got != Some(&json!(id)) {
@@ -561,12 +593,11 @@ pub fn prepare_version(
                     .version
             )
         } else {
-            let builds = if loader == "fabric" {
-                fabric_builds(&mc, f.json)?
+            if loader == "fabric" {
+                pick(&loader, &fabric_builds(&mc, f.json)?, None)?.version
             } else {
-                quilt_builds(&mc, f.json)?
-            };
-            pick(&loader, &builds, None)?.version
+                quilt_default(&mc, &quilt_builds(&mc, f.json)?, f.json)?.version
+            }
         };
         super::profiles::update_with(paths, name, vec![("loaderVersion".into(), version.clone())], true)?;
         build = Some(js::string(Some(&version)));
@@ -797,6 +828,49 @@ mod tests {
         assert_eq!(
             code_of(&quilt_builds("26.4", &empty).unwrap_err()),
             Some("loader-not-available")
+        );
+    }
+
+    #[test]
+    fn quilts_default_skips_a_stable_build_with_no_profile_for_the_version() {
+        let b = |v: &str, s: bool| Build {
+            version: json!(v),
+            stable: s,
+        };
+        let builds = [b("0.31.0-beta.9", false), b("0.30.2", true)];
+        // 0.30.2 has no profile for 26.4.1, the beta has
+        let served = |missing: &'static [&'static str]| {
+            move |url: &str, label: &str| -> Result<Value, Failure> {
+                if missing
+                    .iter()
+                    .any(|l| url.ends_with(&format!("/{l}/profile/json")))
+                {
+                    Err(Failure::user(format!("{label} answered 404")))
+                } else {
+                    Ok(json!({}))
+                }
+            }
+        };
+        let pick_of = |missing| quilt_default("26.4.1", &builds, &served(missing)).unwrap().text();
+        assert_eq!(pick_of(&["0.30.2"]), "0.31.0-beta.9");
+        assert_eq!(pick_of(&[]), "0.30.2", "stable first while it works");
+        assert_eq!(
+            pick_of(&["0.30.2", "0.31.0-beta.9"]),
+            "0.30.2",
+            "neither: keep stable"
+        );
+        let offline = |_: &str, l: &str| -> Result<Value, Failure> {
+            Err(Failure::user(format!("could not reach {l}")))
+        };
+        assert_eq!(
+            quilt_default("26.4.1", &builds, &offline).unwrap().text(),
+            "0.30.2"
+        );
+        // only one build: nothing is asked
+        let never = |u: &str, _: &str| -> Result<Value, Failure> { panic!("asked {u}") };
+        assert_eq!(
+            quilt_default("26.4.1", &builds[1..], &never).unwrap().text(),
+            "0.30.2"
         );
     }
 

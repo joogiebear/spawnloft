@@ -228,7 +228,7 @@ fn real_loaders(paths: &Paths) -> Vec<Loader<'_>> {
                         }
                         Ok(Some((
                             builds[0].text(),
-                            fabric::pick("quilt", &builds, None)?.text(),
+                            fabric::quilt_default(mc, &builds, &default_fetch)?.text(),
                         )))
                     }),
                     ensure: Box::new(move |mc, build| {
