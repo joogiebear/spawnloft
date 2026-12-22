@@ -179,7 +179,8 @@ pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
     let answers = crate::java_needs::for_picker(&layout.data_root, &versions);
     let mut downloads = Map::new();
     for (v, n) in versions.iter().zip(answers) {
-        if let Some(n) = n {
+        // only the links that differ from `download`, which the page falls back on
+        if let Some(n) = n.filter(|n| java::download_url_for_major(*n) != java::DOWNLOAD_URL) {
             downloads.insert(n.to_string(), json!(java::download_url_for_major(n)));
         }
         needs.insert((*v).to_string(), json!(n));
@@ -187,13 +188,16 @@ pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
     let mut ordered = Value::Object(needs);
     // an object's keys that read as whole numbers come first, in number order
     crate::jsjson::js_order(&mut ordered);
-    Reply::ok(json!({
+    let mut answer = json!({
         "needs": ordered,
         "have": best.and_then(|b| b.probe.major),
         "download": java::DOWNLOAD_URL,
-        // the page's "Get Java N" link, by the Java each version needs
-        "downloads": Value::Object(downloads),
-    }))
+    });
+    // the page's "Get Java N" link for a Java other than 25, when any version here needs one
+    if !downloads.is_empty() {
+        answer["downloads"] = Value::Object(downloads);
+    }
+    Reply::ok(answer)
 }
 
 /// `GET /api/java`: every Java found.
