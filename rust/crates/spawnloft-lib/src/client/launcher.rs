@@ -438,8 +438,6 @@ pub fn loader_builds(
         };
         picked = if builds.is_empty() {
             Value::Null
-        } else if loader == "quilt" {
-            super::fabric::quilt_default(mc, &builds, fetch)?.version
         } else {
             super::fabric::pick(loader, &builds, None)?.version
         };

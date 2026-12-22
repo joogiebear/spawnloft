@@ -219,11 +219,19 @@ fn quilt_profile_label(mc: &str, loader: &str) -> String {
     format!("Quilt profile for {mc} with loader {loader}")
 }
 
+/// Whether `e` is Quilt's 404 for the profile of `loader` on `mc`.
+fn is_profile_404(e: &Failure, mc: &str, loader: &str) -> bool {
+    e.message() == format!("{} answered 404", quilt_profile_label(mc, loader))
+}
+
 /// The Quilt build a setup gets when none is asked for. Quilt lists every loader for every
 /// version, so the newest stable one ([`pick`]) may have no profile for a new Minecraft version
 /// (0.30.2 answers 404 for 26.4.1, where 0.31.0-beta.9 works). Its profile is asked for first;
 /// on a 404 the newest build is tried, and taken if Quilt serves a profile for it. Anything else
 /// (a host that does not answer) keeps the stable pick, whose set-up then says what went wrong.
+///
+/// A first set-up does the same without asking first: it sets up the stable build and moves to
+/// the newest only on that 404, so a version where the stable build works costs no extra request.
 pub fn quilt_default(mc: &str, builds: &[Build], fetch: FetchJson<'_>) -> Result<Build, Failure> {
     let stable = pick("quilt", builds, None)?;
     let Some(newest) = builds.first().filter(|b| b.version != stable.version) else {
@@ -584,6 +592,9 @@ pub fn prepare_version(
         let kind = super::version::version_kind(&mc, kind.as_deref());
         super::loaders::assert_available(paths, &loader, &mc, kind, f.json)?;
     }
+    // Quilt's builds when the default was picked here, so a stable build with no profile for this
+    // version can give way to the newest (see [`quilt_default`])
+    let mut quilt_picked: Option<Vec<Build>> = None;
     if build.is_none() {
         let label = super::loaders::display_name(&loader);
         on_stage(&format!("Finding a {label} loader for Minecraft {mc}"));
@@ -596,7 +607,10 @@ pub fn prepare_version(
             if loader == "fabric" {
                 pick(&loader, &fabric_builds(&mc, f.json)?, None)?.version
             } else {
-                quilt_default(&mc, &quilt_builds(&mc, f.json)?, f.json)?.version
+                let builds = quilt_builds(&mc, f.json)?;
+                let chosen = pick(&loader, &builds, None)?.version;
+                quilt_picked = Some(builds);
+                chosen
             }
         };
         super::profiles::update_with(paths, name, vec![("loaderVersion".into(), version.clone())], true)?;
@@ -607,9 +621,38 @@ pub fn prepare_version(
         return super::forge::ensure_installed(paths, &loader, &mc, &build, on_stage, f);
     }
     if loader == "fabric" {
-        ensure_fabric_profile(paths, &mc, &build, f.json)
-    } else {
-        ensure_quilt_profile(paths, &mc, &build, f.json, f.sha1)
+        return ensure_fabric_profile(paths, &mc, &build, f.json);
+    }
+    let Some(builds) = quilt_picked else {
+        return ensure_quilt_profile(paths, &mc, &build, f.json, f.sha1);
+    };
+    let (id, moved) = ensure_quilt_picked(paths, &mc, &build, &builds, f.json, f.sha1)?;
+    if let Some(newest) = moved {
+        super::profiles::update_with(paths, name, vec![("loaderVersion".into(), newest)], true)?;
+    }
+    Ok(id)
+}
+
+/// [`ensure_quilt_profile`] for the build a first set-up picked from `builds`: when Quilt serves
+/// no profile for it on `mc` (404), the newest build is set up instead and named in the answer,
+/// so the profile can be pinned to it.
+pub fn ensure_quilt_picked(
+    paths: &Paths,
+    mc: &str,
+    picked: &str,
+    builds: &[Build],
+    fetch: FetchJson<'_>,
+    fetch_sha1: FetchSha1<'_>,
+) -> Result<(String, Option<Value>), Failure> {
+    match ensure_quilt_profile(paths, mc, picked, fetch, fetch_sha1) {
+        Err(e) if is_profile_404(&e, mc, picked) => {
+            let Some(newest) = builds.first().filter(|b| b.text() != picked) else {
+                return Err(e);
+            };
+            let id = ensure_quilt_profile(paths, mc, &newest.text(), fetch, fetch_sha1)?;
+            Ok((id, Some(newest.version.clone())))
+        }
+        done => done.map(|id| (id, None)),
     }
 }
 
@@ -950,6 +993,48 @@ mod tests {
         };
         let e = ensure_fabric_api(&paths, "p", "1.20.1", &|_| {}, &bad, &download).unwrap_err();
         assert!(e.message().contains("which is not a mod jar"), "{e:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_first_set_up_moves_to_the_newest_quilt_build_when_stable_has_no_profile() {
+        let d = std::env::temp_dir().join(format!("sl-quilt-picked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let paths = Paths::under(&d.to_string_lossy());
+        let b = |v: &str, s: bool| Build {
+            version: json!(v),
+            stable: s,
+        };
+        let builds = [b("0.31.0-beta.9", false), b("0.30.2", true)];
+        let asked = std::sync::Mutex::new(Vec::<String>::new());
+        let fetch = |url: &str, label: &str| -> Result<Value, Failure> {
+            asked
+                .lock()
+                .unwrap()
+                .push(url.rsplit("/loader/").next().unwrap().to_string());
+            if url.contains("/0.30.2/") {
+                return Err(Failure::user(format!("{label} answered 404")));
+            }
+            Ok(
+                json!({ "id": "quilt-loader-0.31.0-beta.9-26.4.1", "inheritsFrom": "26.4.1", "libraries": [] }),
+            )
+        };
+        let sha1 = |_: &str| -> Result<String, Failure> { Ok("a".repeat(40)) };
+        let (id, moved) = ensure_quilt_picked(&paths, "26.4.1", "0.30.2", &builds, &fetch, &sha1).unwrap();
+        assert_eq!(id, "quilt-loader-0.31.0-beta.9-26.4.1");
+        assert_eq!(moved, Some(json!("0.31.0-beta.9")));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["26.4.1/0.30.2/profile/json", "26.4.1/0.31.0-beta.9/profile/json"]
+        );
+        // any other failure, or nothing newer, is the stable build's own error
+        let down = |_: &str, label: &str| -> Result<Value, Failure> {
+            Err(Failure::user(format!("{label} answered 503")))
+        };
+        let e = ensure_quilt_picked(&paths, "26.4.2", "0.30.2", &builds, &down, &sha1).unwrap_err();
+        assert!(e.message().ends_with("answered 503"), "{}", e.message());
+        let e = ensure_quilt_picked(&paths, "26.4.2", "0.30.2", &builds[1..], &fetch, &sha1).unwrap_err();
+        assert!(e.message().ends_with("answered 404"), "{}", e.message());
         let _ = std::fs::remove_dir_all(&d);
     }
 
