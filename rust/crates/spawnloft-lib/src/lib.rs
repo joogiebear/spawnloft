@@ -33,6 +33,7 @@ pub mod fsx;
 pub mod garnet;
 pub mod handover;
 pub mod java;
+pub mod java_needs;
 pub mod js;
 pub mod jsdate;
 pub mod jsjson;

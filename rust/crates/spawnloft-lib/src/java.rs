@@ -12,6 +12,11 @@ pub const RECOMMENDED_MAJOR: u32 = 25;
 pub const MINIMUM_MAJOR: u32 = 17;
 pub const DOWNLOAD_URL: &str = "https://adoptium.net/temurin/releases/?version=25";
 
+/// Adoptium's page for one Java major, for a message that names the Java a version needs.
+pub fn download_url_for_major(major: u32) -> String {
+    format!("https://adoptium.net/temurin/releases/?version={major}")
+}
+
 const PROBE_TIMEOUT_MS: u64 = 8000;
 
 /// What `probe` answers.
@@ -608,7 +613,8 @@ pub fn health() -> Health {
 }
 
 /// `requiredMajor(mc)`: Mojang's floor for a release version; `None` (no check) for anything
-/// else, snapshots included.
+/// else, snapshots included. The built-in rule: [`crate::java_needs`] raises it from the sources'
+/// own data and falls back to it offline.
 pub fn required_major(mc: Option<&str>) -> Option<u32> {
     static RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?$").expect("valid"));
@@ -700,9 +706,15 @@ pub fn pick_java(
     } else {
         format!(" ({})", best.path)
     };
-    Err(too_old(format!(
-        "{what} needs Java {needs}. The newest Java on this machine is {have}{at}. Install Java {needs} from {DOWNLOAD_URL}, or create it anyway and point it at a Java of your own afterwards."
-    )))
+    Err(too_old(none_new_enough(what, needs, &have, &at)))
+}
+
+/// The refusal when no Java on the machine is new enough, its link naming the Java needed.
+fn none_new_enough(what: &str, needs: u32, have: &str, at: &str) -> String {
+    format!(
+        "{what} needs Java {needs}. The newest Java on this machine is {have}{at}. Install Java {needs} from {url}, or create it anyway and point it at a Java of your own afterwards.",
+        url = download_url_for_major(needs)
+    )
 }
 
 #[cfg(test)]
@@ -721,6 +733,22 @@ mod tests {
         assert_eq!(parse_arch(" os.arch = i686").as_deref(), Some("x86"));
         assert_eq!(parse_arch(" os.arch = PPC64LE").as_deref(), Some("ppc64le"));
         assert_eq!(parse_arch("os.name = Linux"), None);
+    }
+
+    #[test]
+    fn the_install_link_names_the_java_needed() {
+        assert_eq!(download_url_for_major(25), DOWNLOAD_URL);
+        assert_eq!(
+            download_url_for_major(29),
+            "https://adoptium.net/temurin/releases/?version=29"
+        );
+        // a future version needing Java 29, on a machine whose newest is 25
+        assert_eq!(
+            none_new_enough("Minecraft 27.1", 29, "25", " (/opt/jdk-25/bin/java)"),
+            "Minecraft 27.1 needs Java 29. The newest Java on this machine is 25 (/opt/jdk-25/bin/java). Install Java 29 from https://adoptium.net/temurin/releases/?version=29, or create it anyway and point it at a Java of your own afterwards."
+        );
+        // today's versions read exactly as before
+        assert!(none_new_enough("Minecraft 26.4.1", 25, "21", "").contains(DOWNLOAD_URL));
     }
 
     #[test]

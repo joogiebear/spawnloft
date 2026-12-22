@@ -205,7 +205,7 @@ fn make(
         let o = sources::NeoOptions {
             java: java::pick_java(
                 text(body, "java").as_deref(),
-                java::required_major(Some(&mc)),
+                crate::java_needs::needs_for(&layout.data_root, Some(&mc), "neoforge"),
                 force,
                 &format!("Minecraft {mc}"),
             )?,
@@ -233,7 +233,9 @@ fn make(
     // pick Java before downloading so an unrunnable version is refused now, not at first start
     let chosen = java::pick_java(
         text(body, "java").as_deref(),
-        version.as_deref().and_then(|v| java::required_major(Some(v))),
+        version
+            .as_deref()
+            .and_then(|v| crate::java_needs::needs_for(&layout.data_root, Some(v), loader)),
         force,
         &version
             .as_deref()

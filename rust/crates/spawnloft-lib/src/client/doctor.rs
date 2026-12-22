@@ -33,7 +33,7 @@ pub fn check_client_profiles(paths: &Paths, repair: bool, javas: &[Option<u32>])
 
         // A pinned Java is used as given, so only its presence is checked; the probe's list
         // decides otherwise.
-        let needs = java::required_major(Some(&mc_text(p.get("mc"))));
+        let needs = crate::java_needs::known_here(Some(&mc_text(p.get("mc"))));
         let pinned = p.get("java");
         let found = |needs: u32| javas.iter().any(|j| j.is_some_and(|m| m >= needs));
         if pinned.is_some_and(|j| j == "mojang") {

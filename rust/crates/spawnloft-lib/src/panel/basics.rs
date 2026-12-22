@@ -166,17 +166,19 @@ pub fn health(layout: &Layout) -> Reply {
 }
 
 /// `GET /api/java/needs?versions=a,b`: what each Minecraft version needs, and what is here.
-pub fn java_needs(req: &Request) -> Reply {
+pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
     let asked = req.q("versions").unwrap_or("");
     let best = java::discover().best;
     let mut needs = Map::new();
     // `needs['__proto__'] = ...` sets no key in JavaScript
-    for v in asked
+    let versions: Vec<&str> = asked
         .split(',')
         .filter(|v| !v.is_empty() && *v != "__proto__")
         .take(500)
-    {
-        needs.insert(v.to_string(), json!(java::required_major(Some(v))));
+        .collect();
+    let answers = crate::java_needs::for_picker(&layout.data_root, &versions);
+    for (v, n) in versions.iter().zip(answers) {
+        needs.insert((*v).to_string(), json!(n));
     }
     let mut ordered = Value::Object(needs);
     // an object's keys that read as whole numbers come first, in number order

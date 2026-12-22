@@ -320,6 +320,10 @@ pub fn apply_upgrade_detail(
         v => Some(js::string(Some(v))),
     };
     let jars = layout.jars_dir.as_str();
+    if cross_version {
+        // learned now, beside the jar download, so the next start checks the right Java offline
+        crate::java_needs::needs_for(&layout.data_root, Some(&target), software);
+    }
     let fetched = match software {
         "paper" | "folia" => sources::paper_fetch(jars, software, &target, wanted.as_deref(), false)?,
         "purpur" => sources::purpur_fetch(jars, &target, wanted.as_deref(), false)?,

@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::failure::Failure;
 use crate::registry::{self, Instance};
 use crate::settings::Layout;
-use crate::{java, js, jspath, plugins, props, services, supervisor, util};
+use crate::{js, jspath, plugins, props, services, supervisor, util};
 
 /// `supervisor.statusOf(name)`: the record with what is known of its process.
 pub fn status_row(layout: &Layout, name: &str) -> Result<Instance, Failure> {
@@ -44,7 +44,9 @@ pub fn safe_instance(row: &Instance) -> Result<Value, Failure> {
     safe.insert("levelName".into(), level_name);
     safe.insert(
         "javaNeeds".into(),
-        json!(java::required_major(plugins::mc_version_of(row).as_deref())),
+        json!(crate::java_needs::known_here(
+            plugins::mc_version_of(row).as_deref()
+        )),
     );
     // what it would launch with if it had no Java arguments of its own
     if !row.is_database() {

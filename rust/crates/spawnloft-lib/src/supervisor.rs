@@ -338,7 +338,8 @@ fn ensure_java(layout: &Layout, inst: Instance, force: bool) -> Result<Instance,
         return Ok(inst);
     }
     let mc = crate::plugins::mc_version_of(&inst);
-    let needs = java::required_major(mc.as_deref());
+    // the saved answer or the rule: a start never waits on the network for this
+    let needs = crate::java_needs::known(&layout.data_root, mc.as_deref());
     let state = java::probe(&bin);
     let mc_text = mc.clone().unwrap_or_else(|| "null".into());
     if state.found {
@@ -356,7 +357,7 @@ fn ensure_java(layout: &Layout, inst: Instance, force: bool) -> Result<Instance,
         return Err(Failure::user(format!(
             "\"{n}\" runs Minecraft {mc_text}, which needs Java {needs}, but {bin} is Java {major}.\n  Pick another in the panel under Settings → Java, or: spawnloft set {n} java=<path-to-java.exe>\n  Install Java {needs} from {url}. To start on Java {major} anyway: spawnloft start {n} --force",
             n = inst.name,
-            url = java::DOWNLOAD_URL
+            url = java::download_url_for_major(needs)
         )));
     }
     if bin != "java" {

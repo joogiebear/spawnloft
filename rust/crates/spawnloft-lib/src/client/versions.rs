@@ -546,7 +546,7 @@ pub fn list_for_picker(
         let java_needs = match disk {
             Some(d) => crate::jsjson::num(super::version::java_requirement(&d.json).major),
             None if matches!(kind_text, Some("old_alpha" | "old_beta")) => json!(8),
-            None => json!(crate::java::required_major(Some(&id))),
+            None => json!(crate::java_needs::known_here(Some(&id))),
         };
         let (fabric_has, loaders) = availability(&id, lists.as_ref());
         let refusal = match disk {

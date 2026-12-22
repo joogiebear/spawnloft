@@ -7,7 +7,7 @@ use serde_json::Value;
 use spawnloft_lib::create::NewOptions;
 use spawnloft_lib::failure::Failure;
 use spawnloft_lib::upgrade::{self, Applied};
-use spawnloft_lib::{create, java, js, registry, sources, supervisor, text};
+use spawnloft_lib::{create, java, java_needs, js, registry, sources, supervisor, text};
 
 use super::args::Flag;
 use super::create::{flag_value, print_created};
@@ -251,8 +251,9 @@ fn label_of(id: &str) -> &'static str {
     }
 }
 
-/// `java.pickJava({ explicit: flags.java ?? null, needs: requiredMajor(version), force, what })`.
-fn pick_java(ctx: &Ctx<'_>, version: &str) -> Result<String, Failure> {
+/// `java.pickJava({ explicit: flags.java ?? null, needs, force, what })`, with `needs` read from
+/// the sources' own data for `software` (the rule when they cannot be reached).
+fn pick_java(ctx: &Ctx<'_>, software: &str, version: &str) -> Result<String, Failure> {
     let explicit = match ctx.args.get("java") {
         // `--java` alone is `true`, which execFile refuses before running anything
         Some(Flag::Bool(true)) => {
@@ -267,7 +268,7 @@ fn pick_java(ctx: &Ctx<'_>, version: &str) -> Result<String, Failure> {
     };
     java::pick_java(
         explicit,
-        java::required_major(Some(version)),
+        java_needs::needs_for(&ctx.layout.data_root, Some(version), software),
         truthy(ctx, "force"),
         &format!("Minecraft {version}"),
     )
@@ -298,7 +299,7 @@ pub fn new_with_software(ctx: &mut Ctx<'_>, name: &str) -> Result<bool, Failure>
                 label_of(id)
             ));
         }
-        let java = pick_java(ctx, &version)?;
+        let java = pick_java(ctx, id, &version)?;
         let build = wanted(&flag_value(ctx, "build"));
         let jars = ctx.layout.jars_dir.clone();
         let mut last = String::new();
@@ -337,7 +338,7 @@ pub fn new_with_software(ctx: &mut Ctx<'_>, name: &str) -> Result<bool, Failure>
     }
     if neoforge {
         let mc = ctx.args.get("neoforge").map(Flag::text).unwrap_or_default();
-        let java = pick_java(ctx, &mc)?;
+        let java = pick_java(ctx, "neoforge", &mc)?;
         let o = sources::NeoOptions {
             java,
             memory: match flag_value(ctx, "memory") {
