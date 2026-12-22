@@ -532,6 +532,7 @@ pub fn list_for_picker(
     };
     let (t113, t121) = (ref_time("1.13"), ref_time("1.21"));
     let harness_ids = super::harness::published_ids(paths);
+    let saved = crate::java_needs::Saved::read(&paths.data_root());
     let mut rows: Vec<(f64, Value)> = Vec::new();
     for (id, kind_raw, release_time) in source {
         let disk = installed.iter().find(|i| i.id == id);
@@ -546,7 +547,7 @@ pub fn list_for_picker(
         let java_needs = match disk {
             Some(d) => crate::jsjson::num(super::version::java_requirement(&d.json).major),
             None if matches!(kind_text, Some("old_alpha" | "old_beta")) => json!(8),
-            None => json!(crate::java::required_major(Some(&id))),
+            None => json!(saved.known(Some(&id), "")),
         };
         let (fabric_has, loaders) = availability(&id, lists.as_ref());
         let refusal = match disk {

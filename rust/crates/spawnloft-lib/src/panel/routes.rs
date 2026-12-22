@@ -81,7 +81,7 @@ fn chain(panel: &Panel, layout: &Layout, req: &mut Request) -> Result<Routed, Fa
         return reply(basics::health(layout));
     }
     if s1 == "java" && s2 == "needs" && get {
-        return reply(basics::java_needs(req));
+        return reply(basics::java_needs(layout, req));
     }
     if s1 == "java" && n == 2 && get {
         return reply(basics::java_list());

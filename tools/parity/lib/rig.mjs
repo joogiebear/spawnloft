@@ -73,6 +73,9 @@ export function sideEnv(ctx, side, { origins, extra = {} } = {}) {
     SPAWNLOFT_HARNESS_INDEX_FETCH: 'off',
     // declared difference `version-marker`: the frozen Node records never wrote these files
     SPAWNLOFT_TEST_NO_VERSION_MARK: '1',
+    // declared difference `java-needs-upstream`: the frozen Node records never asked Mojang or
+    // PaperMC for a version's Java, nor wrote cache/java-needs.json
+    SPAWNLOFT_TEST_NO_JAVA_NEEDS: '1',
     // the daemon every 2.0 package runs (and the only one once the Node core is gone); a
     // scenario about the Node daemon says so in its own env
     SPAWNLOFT_DAEMON: 'rust',

@@ -21,6 +21,13 @@ impl Paths {
         }
     }
 
+    /// The data root this client folder is under.
+    pub fn data_root(&self) -> String {
+        std::path::Path::new(&self.root)
+            .parent()
+            .map_or_else(|| self.root.clone(), |p| p.to_string_lossy().into_owned())
+    }
+
     fn at(&self, parts: &[&str]) -> String {
         let mut all = vec![self.root.as_str()];
         all.extend_from_slice(parts);

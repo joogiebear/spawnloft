@@ -166,26 +166,39 @@ pub fn health(layout: &Layout) -> Reply {
 }
 
 /// `GET /api/java/needs?versions=a,b`: what each Minecraft version needs, and what is here.
-pub fn java_needs(req: &Request) -> Reply {
+pub fn java_needs(layout: &Layout, req: &Request) -> Reply {
     let asked = req.q("versions").unwrap_or("");
     let best = java::discover().best;
     let mut needs = Map::new();
     // `needs['__proto__'] = ...` sets no key in JavaScript
-    for v in asked
+    let versions: Vec<&str> = asked
         .split(',')
         .filter(|v| !v.is_empty() && *v != "__proto__")
         .take(500)
-    {
-        needs.insert(v.to_string(), json!(java::required_major(Some(v))));
+        .collect();
+    let answers = crate::java_needs::for_picker(&layout.data_root, &versions);
+    let mut downloads = Map::new();
+    for (v, n) in versions.iter().zip(answers) {
+        // a link only for a Java newer than `download`'s, which the page falls back on and
+        // which runs every older version's server too
+        if let Some(n) = n.filter(|n| *n > java::RECOMMENDED_MAJOR) {
+            downloads.insert(n.to_string(), json!(java::download_url_for_major(n)));
+        }
+        needs.insert((*v).to_string(), json!(n));
     }
     let mut ordered = Value::Object(needs);
     // an object's keys that read as whole numbers come first, in number order
     crate::jsjson::js_order(&mut ordered);
-    Reply::ok(json!({
+    let mut answer = json!({
         "needs": ordered,
         "have": best.and_then(|b| b.probe.major),
         "download": java::DOWNLOAD_URL,
-    }))
+    });
+    // the page's "Get Java N" link for a Java newer than 25, when any version here needs one
+    if !downloads.is_empty() {
+        answer["downloads"] = Value::Object(downloads);
+    }
+    Reply::ok(answer)
 }
 
 /// `GET /api/java`: every Java found.

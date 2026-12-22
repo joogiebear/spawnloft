@@ -86,9 +86,10 @@ async function annotateJavaNeeds(loader) {
     warn.append('Minecraft ' + sel.value + ' needs Java ' + n + '. The newest Java found on this machine is '
       + info.have + '. ');
     const a = document.createElement('a');
-    a.href = info.download;
+    const url = (info.downloads && info.downloads[n]) || info.download;
+    a.href = url;
     a.textContent = 'Get Java ' + n;
-    a.onclick = (e) => { e.preventDefault(); openOutside(info.download); };
+    a.onclick = (e) => { e.preventDefault(); openOutside(url); };
     warn.append(a, document.createTextNode(' first, or create it anyway and point it at a Java of your own afterwards.'));
   };
   sel.onchange = say;

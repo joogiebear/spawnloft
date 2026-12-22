@@ -232,8 +232,13 @@ pub fn fetch_capped(
 /// `fetchJson(url, { label })`: one request with 20 seconds for all of it, the body parsed as
 /// JSON (a body that is not JSON fails as `JSON.parse` does, in serde_json's words).
 pub fn fetch_json(url: &str, label: &str) -> Result<serde_json::Value, Failure> {
+    fetch_json_within(url, label, Duration::from_secs(20))
+}
+
+/// [`fetch_json`] with its own time limit for the whole request, body included.
+pub fn fetch_json_within(url: &str, label: &str, limit: Duration) -> Result<serde_json::Value, Failure> {
     const ABORTED: &str = "The operation was aborted due to timeout";
-    let agent = agent(|b| b.timeout_global(Some(Duration::from_secs(20))));
+    let agent = agent(|b| b.timeout_global(Some(limit)));
     let sent = target(url).map_err(|e| Failure::user(format!("could not reach {label}: {e}")))?;
     let res = agent
         .get(&sent)
