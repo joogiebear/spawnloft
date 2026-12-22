@@ -1336,15 +1336,20 @@ mod tests {
     }
 
     #[test]
-    fn quilt_answering_404_for_a_version_it_never_built_is_a_note_410_is_drift() {
-        let answering = |status: u16| {
-            move |_: &str, label: &str| -> Result<Value, Failure> {
+    fn quilt_answering_404_for_a_version_it_never_built_is_a_note_a_moved_list_is_drift() {
+        let answering = |status: u16, list_up: bool| {
+            move |url: &str, label: &str| -> Result<Value, Failure> {
+                if url.ends_with("/versions/loader") && list_up {
+                    return Ok(json!([{ "version": "0.30.2" }]));
+                }
                 Err(Failure::user(format!("{label} answered {status}")))
             }
         };
-        let not_built = fabric::quilt_builds("26.4", &answering(404)).unwrap_err();
+        let not_built = fabric::quilt_builds("26.4", &answering(404, true)).unwrap_err();
         assert!(passes(&not_built), "{}", not_built.message());
-        let gone = fabric::quilt_builds("26.4", &answering(410)).unwrap_err();
+        let moved = fabric::quilt_builds("26.4", &answering(404, false)).unwrap_err();
+        assert!(!passes(&moved), "{}", moved.message());
+        let gone = fabric::quilt_builds("26.4", &answering(410, true)).unwrap_err();
         assert!(!passes(&gone), "{}", gone.message());
     }
 

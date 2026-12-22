@@ -161,15 +161,25 @@ pub fn quilt_builds(mc: &str, fetch: FetchJson<'_>) -> Result<Vec<Build>, Failur
             "loader-not-available",
         )
     };
-    // Quilt's meta answers 404 for a version it never built a loader for (26.4, while 26.4.1 has
-    // one), the same as the empty list it gives for others. Only that one answer for this one
-    // address means "no build"; any other 4xx stays a fault, since a moved list is what it shows.
+    // Quilt's meta answers 404 for a version it has no loader for, where others get an empty
+    // list. It answers 404 for any unknown address too, so a 404 means "no build" only while
+    // Quilt's full loader list still answers; otherwise the list has moved and the 404 stays a
+    // fault, which is what the weekly drift check is there to catch. Other 4xx stay faults.
     let list = match fetch(
         &format!("{}/versions/loader/{}", super::loaders::QUILT_META, enc(safe)),
         &label,
     ) {
         Ok(v) => v,
-        Err(e) if e.message() == format!("{label} answered 404") => return Err(none()),
+        Err(e) if e.message() == format!("{label} answered 404") => {
+            let all = fetch(
+                &format!("{}/versions/loader", super::loaders::QUILT_META),
+                "Quilt's loader list",
+            );
+            return Err(match all {
+                Ok(Value::Array(a)) if !a.is_empty() => none(),
+                _ => e,
+            });
+        }
         Err(e) => return Err(e),
     };
     let items = match &list {
@@ -757,17 +767,29 @@ mod tests {
 
     #[test]
     fn a_quilt_404_is_no_build_and_other_answers_stay_faults() {
-        let answering = |status: u16| {
+        // the per-version list answers `status`; the full list answers when `list_up`
+        let answering = |status: u16, list_up: bool| {
             move |url: &str, label: &str| -> Result<Value, Failure> {
+                if url == "https://meta.quiltmc.org/v3/versions/loader" {
+                    return if list_up {
+                        Ok(json!([{ "version": "0.30.2" }]))
+                    } else {
+                        Err(Failure::user(format!("{label} answered 404")))
+                    };
+                }
                 assert_eq!(url, "https://meta.quiltmc.org/v3/versions/loader/26.4");
                 Err(Failure::user(format!("{label} answered {status}")))
             }
         };
-        let e = quilt_builds("26.4", &answering(404)).unwrap_err();
+        let e = quilt_builds("26.4", &answering(404, true)).unwrap_err();
         assert_eq!(e.message(), "Quilt publishes no loader for Minecraft 26.4");
         assert_eq!(code_of(&e), Some("loader-not-available"));
+        // every address 404s: the list has moved, which stays a fault
+        let e = quilt_builds("26.4", &answering(404, false)).unwrap_err();
+        assert_eq!(e.message(), "Quilt loaders for 26.4 answered 404");
+        assert_eq!(code_of(&e), None);
         for status in [403, 410, 500] {
-            let e = quilt_builds("26.4", &answering(status)).unwrap_err();
+            let e = quilt_builds("26.4", &answering(status, true)).unwrap_err();
             assert_eq!(e.message(), format!("Quilt loaders for 26.4 answered {status}"));
             assert_eq!(code_of(&e), None);
         }
