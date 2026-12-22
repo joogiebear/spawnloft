@@ -154,18 +154,27 @@ pub fn quilt_build_stable(version: &str) -> bool {
 /// `quiltBuilds(mc)`: Quilt Loader's builds for one version, newest first.
 pub fn quilt_builds(mc: &str, fetch: FetchJson<'_>) -> Result<Vec<Build>, Failure> {
     let safe = game_id(mc)?;
-    let list = fetch(
+    let label = format!("Quilt loaders for {safe}");
+    let none = || {
+        coded(
+            format!("Quilt publishes no loader for Minecraft {mc}"),
+            "loader-not-available",
+        )
+    };
+    // Quilt's meta answers 404 for a version it never built a loader for (26.4, while 26.4.1 has
+    // one), the same as the empty list it gives for others. Only that one answer for this one
+    // address means "no build"; any other 4xx stays a fault, since a moved list is what it shows.
+    let list = match fetch(
         &format!("{}/versions/loader/{}", super::loaders::QUILT_META, enc(safe)),
-        &format!("Quilt loaders for {safe}"),
-    )?;
+        &label,
+    ) {
+        Ok(v) => v,
+        Err(e) if e.message() == format!("{label} answered 404") => return Err(none()),
+        Err(e) => return Err(e),
+    };
     let items = match &list {
         Value::Array(a) if !a.is_empty() => a,
-        _ => {
-            return Err(coded(
-                format!("Quilt publishes no loader for Minecraft {mc}"),
-                "loader-not-available",
-            ));
-        }
+        _ => return Err(none()),
     };
     let mut out: Vec<Build> = items
         .iter()
@@ -744,6 +753,29 @@ mod tests {
             Failure::User { code, .. } => code.as_deref(),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_quilt_404_is_no_build_and_other_answers_stay_faults() {
+        let answering = |status: u16| {
+            move |url: &str, label: &str| -> Result<Value, Failure> {
+                assert_eq!(url, "https://meta.quiltmc.org/v3/versions/loader/26.4");
+                Err(Failure::user(format!("{label} answered {status}")))
+            }
+        };
+        let e = quilt_builds("26.4", &answering(404)).unwrap_err();
+        assert_eq!(e.message(), "Quilt publishes no loader for Minecraft 26.4");
+        assert_eq!(code_of(&e), Some("loader-not-available"));
+        for status in [403, 410, 500] {
+            let e = quilt_builds("26.4", &answering(status)).unwrap_err();
+            assert_eq!(e.message(), format!("Quilt loaders for 26.4 answered {status}"));
+            assert_eq!(code_of(&e), None);
+        }
+        let empty = |_: &str, _: &str| -> Result<Value, Failure> { Ok(json!([])) };
+        assert_eq!(
+            code_of(&quilt_builds("26.4", &empty).unwrap_err()),
+            Some("loader-not-available")
+        );
     }
 
     #[test]

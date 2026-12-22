@@ -1335,6 +1335,19 @@ mod tests {
         assert!(!passes(&fail("spec 2", Some("loader-installer-unknown"))));
     }
 
+    #[test]
+    fn quilt_answering_404_for_a_version_it_never_built_is_a_note_410_is_drift() {
+        let answering = |status: u16| {
+            move |_: &str, label: &str| -> Result<Value, Failure> {
+                Err(Failure::user(format!("{label} answered {status}")))
+            }
+        };
+        let not_built = fabric::quilt_builds("26.4", &answering(404)).unwrap_err();
+        assert!(passes(&not_built), "{}", not_built.message());
+        let gone = fabric::quilt_builds("26.4", &answering(410)).unwrap_err();
+        assert!(!passes(&gone), "{}", gone.message());
+    }
+
     // ---- the signed harness list ---------------------------------------------------------------
 
     struct Signer {
