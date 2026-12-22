@@ -36,6 +36,51 @@ function loadMineflayer(dir) {
   }
 }
 
+/** Whether a dotted release number ("26.4.1") is past another: for wording only. */
+function isAfter(version, other) {
+  const parts = (v) => (/^\d+(\.\d+){0,3}$/.test(v) ? v.split('.').map(Number) : null)
+  const [a, b] = [parts(version), parts(other)]
+  if (!a || !b) return false
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  }
+  return false
+}
+
+/**
+ * Whether the installed mineflayer can join a server of this Minecraft version, asked of the
+ * library itself (its data and its own oldest and newest versions) by mineflayer's own rule, so
+ * no list of versions lives in SpawnLoft. Null when the library cannot be asked: then nothing
+ * is claimed, and a join says what it says today.
+ */
+function versionSupport(dir, version, server) {
+  try {
+    const fromHost = createRequire(path.join(dir, 'package.json'))
+    const fromMineflayer = createRequire(fromHost.resolve('mineflayer'))
+    const mcData = fromMineflayer('minecraft-data')
+    const { latestSupportedVersion: latest, oldestSupportedVersion: oldest } = fromMineflayer('./lib/version')
+    const mineflayer = fromHost('mineflayer/package.json').version
+    if (![latest, oldest, mineflayer, version].every((v) => typeof v === 'string' && v && v.length <= 64)) return null
+    const data = mcData(version)?.version
+    const newest = mcData.versionsByMinecraftVersion.pc[latest]?.version
+    let reason = null
+    if (!data) reason = isAfter(version, latest) ? 'newer' : 'unknown'
+    else if (data['>'](latest) && data.version !== newest) reason = 'newer'
+    else if (data['<'](oldest)) reason = 'older'
+    const out = { version, supported: !reason, latest, oldest, mineflayer }
+    if (reason) {
+      const who = server ? `"${server}" runs Minecraft ${version}` : `This server runs Minecraft ${version}`
+      const why = reason === 'older'
+        ? 'is older than the bot library supports'
+        : `the bot library (mineflayer ${mineflayer}) does not support${reason === 'newer' ? ' yet' : ''}`
+      out.message = `Test players work on Minecraft ${oldest} to ${latest}. ${who}, which ${why}. Test on a server running Minecraft ${reason === 'older' ? oldest : latest}${reason === 'older' ? ' or newer' : ' or older'} for now.`
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
 function now() { return Date.now() }
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
@@ -339,6 +384,12 @@ function awaitSetup(job) {
 }
 
 async function main() {
+  // `--supports <hostDir> <version> [server]`: one line saying whether bots can join that version
+  if (process.argv[2] === '--supports') {
+    const [dir, version, server] = process.argv.slice(3)
+    await emit({ supports: dir && version ? versionSupport(dir, version, server) : null })
+    return
+  }
   const jobFile = process.argv[2]
   if (!jobFile) throw new Error('usage: bot-host.cjs <job.json>')
   const job = JSON.parse(fs.readFileSync(jobFile, 'utf8'))
@@ -348,6 +399,8 @@ async function main() {
   const report = { name: job.name ?? null, ok: false, steps: [], bots: {}, startedAt: new Date(startedAt).toISOString() }
 
   try {
+    const support = job.version ? versionSupport(job.hostDir, String(job.version), job.instance) : null
+    if (support && !support.supported) throw new Error(support.message)
     for (const name of job.bots) {
       players.set(name, await join(mineflayer, job, name))
       process.stderr.write(`${name} joined\n`)
@@ -394,5 +447,5 @@ if (require.main === module) {
   })
 } else {
   // Required by the tests, which exercise the parts that need no server.
-  module.exports = { matcher, itemMatches, chatToString, logSince, Player }
+  module.exports = { matcher, itemMatches, chatToString, logSince, Player, versionSupport }
 }

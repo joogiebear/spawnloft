@@ -18,6 +18,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use crate::failure::Failure;
 use crate::registry::{self, Instance};
@@ -732,21 +733,99 @@ pub fn run_scenario(
     instance: Option<&str>,
     on_progress: &dyn Fn(&str),
 ) -> Result<Value, Failure> {
-    let script = PathBuf::from(jspath::join(&[&host_dir(layout), HOST_SCRIPT_NAME]));
     run_scenario_with(layout, scenario, instance, on_progress, &|| {
         let node = host_node()?;
-        // the core's own copy, so the host always matches the core that drives it; written
-        // only when it differs, and by rename, so a run starting beside this one never reads
-        // half a script
-        if std::fs::read(&script).ok().as_deref() != Some(HOST_SCRIPT.as_bytes()) {
-            let tmp = script.with_extension(format!("cjs.{}.tmp", std::process::id()));
-            std::fs::write(&tmp, HOST_SCRIPT).map_err(|e| Failure::io(&e, "open", Some(&tmp)))?;
-            std::fs::rename(&tmp, &script).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                Failure::io(&e, "rename", Some(&script))
-            })?;
+        Ok((node, host_script(layout)?))
+    })
+}
+
+/// The core's own copy of the host script in the host folder, so the host always matches the
+/// core that drives it; written only when it differs, and by rename, so a run starting beside
+/// this one never reads half a script.
+fn host_script(layout: &Layout) -> Result<PathBuf, Failure> {
+    let script = PathBuf::from(jspath::join(&[&host_dir(layout), HOST_SCRIPT_NAME]));
+    if std::fs::read(&script).ok().as_deref() != Some(HOST_SCRIPT.as_bytes()) {
+        let tmp = script.with_extension(format!("cjs.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, HOST_SCRIPT).map_err(|e| Failure::io(&e, "open", Some(&tmp)))?;
+        std::fs::rename(&tmp, &script).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            Failure::io(&e, "rename", Some(&script))
+        })?;
+    }
+    Ok(script)
+}
+
+/// Whether the installed bot library can join a Minecraft version, as the library itself says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Support {
+    pub supported: bool,
+    /// The newest and the oldest Minecraft version the library names as supported.
+    pub latest: String,
+    pub oldest: String,
+    /// What to tell the person when it is not supported.
+    pub message: Option<String>,
+}
+
+/// How long the host may take to say which versions it supports.
+const SUPPORT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The most of the host's answer that is read.
+const SUPPORT_MAX_BYTES: usize = 16 * 1024;
+
+/// Asks the installed library whether bots can join a server of `version` (`bot-host.cjs
+/// --supports`): the answer comes from mineflayer's own data, so no version list lives here.
+/// `None` when there is nothing to ask or the answer cannot be had or read; nothing is claimed
+/// then, and a run goes on as it always has. The answer words a message and is never trusted
+/// further than that.
+pub fn version_support(layout: &Layout, server: &str, version: Option<&str>) -> Option<Support> {
+    let version = version.filter(|v| !v.is_empty())?;
+    let host = host_install(layout)?;
+    let node = host_node().ok()?;
+    let script = host_script(layout).ok()?;
+    version_support_with(&node, &script, &host.dir, server, version)
+}
+
+fn version_support_with(
+    node: &Path,
+    script: &Path,
+    dir: &str,
+    server: &str,
+    version: &str,
+) -> Option<Support> {
+    let mut cmd = Command::new(node);
+    cmd.arg(script)
+        .arg("--supports")
+        .arg(dir)
+        .arg(version)
+        .arg(server);
+    crate::runtime::prepare(&mut cmd);
+    let done = crate::procx::output_within_capped(cmd, SUPPORT_TIMEOUT, Some(SUPPORT_MAX_BYTES)).ok()?;
+    if !done.ok {
+        return None;
+    }
+    parse_support(&String::from_utf8_lossy(&done.stdout))
+}
+
+/// The host's `{"supports": {...}}` line, every field checked for its type and length.
+fn parse_support(stdout: &str) -> Option<Support> {
+    let text = |v: Option<&Value>, max: usize| {
+        v.and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= max)
+            .map(String::from)
+    };
+    stdout.lines().rev().find_map(|line| {
+        let doc = jsjson::parse(js::trim(line)).ok()?;
+        let s = doc.get("supports")?;
+        let supported = s.get("supported")?.as_bool()?;
+        let message = text(s.get("message"), 1024);
+        if !supported && message.is_none() {
+            return None;
         }
-        Ok((node, script.clone()))
+        Some(Support {
+            supported,
+            latest: text(s.get("latest"), 64)?,
+            oldest: text(s.get("oldest"), 64)?,
+            message: message.filter(|_| !supported),
+        })
     })
 }
 
@@ -821,6 +900,7 @@ fn run_scenario_with(
         "host": check.host,
         "port": inst.get("port").cloned().unwrap_or(Value::Null),
         "version": check.version,
+        "instance": name,
         "bots": scenario.bots,
         "steps": scenario.steps,
         "consoleLog": log,
@@ -1668,6 +1748,125 @@ mod tests {
         assert_eq!(parse_report("  {\"steps\":[]}  \r"), Some(json!({ "steps": [] })));
         assert_eq!(parse_report("{\"steps\":{}}\n{broken"), None);
         assert_eq!(parse_report(""), None);
+    }
+
+    // ---- which versions the installed library supports
+
+    #[test]
+    fn the_support_answer_is_read_strictly() {
+        let yes = r#"{"supports":{"version":"26.1.2","supported":true,"latest":"26.1","oldest":"1.8.8","mineflayer":"4.39.0"}}"#;
+        assert_eq!(
+            parse_support(&format!("noise\n{yes}\n")),
+            Some(Support {
+                supported: true,
+                latest: "26.1".into(),
+                oldest: "1.8.8".into(),
+                message: None
+            })
+        );
+        let no = r#"{"supports":{"supported":false,"latest":"26.1","oldest":"1.8.8","message":"not yet"}}"#;
+        assert_eq!(parse_support(no).unwrap().message.as_deref(), Some("not yet"));
+        // a message beside "supported" is dropped; a refusal without one is no answer
+        let odd = r#"{"supports":{"supported":true,"latest":"26.1","oldest":"1.8.8","message":"x"}}"#;
+        assert_eq!(parse_support(odd).unwrap().message, None);
+        for bad in [
+            "",
+            "{broken",
+            r#"{"supports":null}"#,
+            r#"{"supports":{"supported":"false","latest":"26.1","oldest":"1.8.8","message":"m"}}"#,
+            r#"{"supports":{"supported":false,"latest":"26.1","oldest":"1.8.8"}}"#,
+            r#"{"supports":{"supported":true,"latest":26,"oldest":"1.8.8"}}"#,
+            r#"{"supports":{"supported":true,"latest":"","oldest":"1.8.8"}}"#,
+        ] {
+            assert_eq!(parse_support(bad), None, "{bad}");
+        }
+        let long = format!(
+            r#"{{"supports":{{"supported":true,"latest":"{}","oldest":"1.8.8"}}}}"#,
+            "9".repeat(65)
+        );
+        assert_eq!(parse_support(&long), None);
+    }
+
+    /// A host folder holding a stand-in mineflayer and minecraft-data that know 1.8.8 to 26.1.
+    fn fake_library(root: &Path) -> String {
+        let mf = root.join("node_modules").join("mineflayer");
+        let data = root.join("node_modules").join("minecraft-data");
+        std::fs::create_dir_all(mf.join("lib")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        std::fs::write(
+            mf.join("package.json"),
+            r#"{"name":"mineflayer","version":"9.9.9","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(mf.join("index.js"), "module.exports = {}\n").unwrap();
+        std::fs::write(
+            mf.join("lib").join("version.js"),
+            "module.exports = { latestSupportedVersion: '26.1', oldestSupportedVersion: '1.8.8' }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("package.json"),
+            r#"{"name":"minecraft-data","version":"1.0.0","main":"index.js"}"#,
+        )
+        .unwrap();
+        // protocol numbers by version; 26.1.2 shares 26.1's, 26.2 is known to the data but past
+        // what mineflayer was tested with
+        std::fs::write(
+            data.join("index.js"),
+            r#"const known = { '1.7.10': 5, '1.8.8': 47, '1.21.11': 774, '26.1': 775, '26.1.2': 775, '26.2': 776 }
+const rank = (v) => Object.keys(known).indexOf(v)
+const mcData = (v) => (v in known
+  ? { version: { version: known[v], minecraftVersion: v, '>': (o) => rank(v) > rank(o), '<': (o) => rank(v) < rank(o) } }
+  : null)
+mcData.versionsByMinecraftVersion = { pc: Object.fromEntries(Object.entries(known).map(([k, n]) => [k, { version: n }])) }
+module.exports = mcData
+"#,
+        )
+        .unwrap();
+        root.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn the_host_says_which_versions_the_library_supports() {
+        let Ok(node) = crate::runtime::node() else {
+            eprintln!("no node on PATH: skipped");
+            return;
+        };
+        let root = scratch("supports");
+        let dir = fake_library(&root);
+        let script = root.join(HOST_SCRIPT_NAME);
+        std::fs::write(&script, HOST_SCRIPT).unwrap();
+        let ask = |version: &str| version_support_with(&node, &script, &dir, "bt", version);
+
+        for fine in ["1.8.8", "1.21.11", "26.1", "26.1.2"] {
+            let s = ask(fine).unwrap();
+            assert!(s.supported && s.message.is_none(), "{fine}");
+            assert_eq!((s.latest.as_str(), s.oldest.as_str()), ("26.1", "1.8.8"));
+        }
+        // newer than the library's data, and newer than it was tested with
+        for newer in ["26.4.1", "26.2"] {
+            assert_eq!(
+                ask(newer).unwrap().message.as_deref(),
+                Some(format!("Test players work on Minecraft 1.8.8 to 26.1. \"bt\" runs Minecraft {newer}, which the bot library (mineflayer 9.9.9) does not support yet. Test on a server running Minecraft 26.1 or older for now.").as_str())
+            );
+        }
+        assert_eq!(
+            ask("1.7.10").unwrap().message.as_deref(),
+            Some(
+                "Test players work on Minecraft 1.8.8 to 26.1. \"bt\" runs Minecraft 1.7.10, which is older than the bot library supports. Test on a server running Minecraft 1.8.8 or newer for now."
+            )
+        );
+        let odd = ask("25w14a").unwrap();
+        assert!(!odd.supported && odd.message.unwrap().contains("does not support. Test"));
+        // a library that cannot be asked claims nothing
+        let empty = scratch("supports-empty");
+        assert_eq!(
+            version_support_with(&node, &script, &empty.to_string_lossy(), "bt", "26.1"),
+            None
+        );
+        std::fs::remove_file(root.join("node_modules/mineflayer/lib/version.js")).unwrap();
+        assert_eq!(ask("26.1"), None);
     }
 
     // ---- the core/host handshake, with the stand-in host of the Node tests

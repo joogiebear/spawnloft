@@ -48,6 +48,22 @@ the wait.
 spawnloft bot check test   # says whether "test" will take bots, and why not
 ```
 
+### Which Minecraft versions
+
+Test players can join the versions mineflayer supports, and mineflayer follows new Minecraft
+releases with a delay. `bot check` asks the installed library and says so before anything runs:
+
+```
+Test players work on Minecraft 1.8.8 to 26.1. "test" runs Minecraft 26.4.1, which the bot
+library (mineflayer 4.39.0) does not support yet. Test on a server running Minecraft 26.1 or
+older for now.
+```
+
+`bot run` refuses with the same words, and so do the MCP tools. With `--json`, `bot check` adds
+`supported` (true, false, or null when the library could not be asked) and `supportedUpTo` (the
+newest version it names). A plugin that does not depend on the newest game version can be tested
+on a server of a supported one in the meantime.
+
 ## A scenario
 
 ```json

@@ -18,7 +18,15 @@ pub fn bot_check(call: &Call<'_>, args: &Args) -> Result<Out, Failure> {
             "mineflayer is not installed: run \"spawnloft bot setup\" in a terminal (about 500 MB)".into(),
         );
     }
-    let ok = res.ok && host.is_some();
+    let support = if res.ok && host.is_some() {
+        bots::version_support(call.layout, &n, res.version.as_deref())
+    } else {
+        None
+    };
+    if let Some(message) = support.as_ref().and_then(|s| s.message.clone()) {
+        problems.push(message);
+    }
+    let ok = res.ok && host.is_some() && support.as_ref().is_none_or(|s| s.supported);
     let data = json!({
         "name": n,
         "ok": ok,
@@ -27,6 +35,8 @@ pub fn bot_check(call: &Call<'_>, args: &Args) -> Result<Out, Failure> {
         "minecraftVersion": res.version,
         "mineflayer": host.as_ref().map(|h| h.version.clone()),
         "maxBots": bots::MAX_BOTS,
+        "supported": support.as_ref().map(|s| s.supported),
+        "supportedUpTo": support.as_ref().map(|s| s.latest.clone()),
     });
     let text = if ok {
         let version = match res.version.as_deref() {

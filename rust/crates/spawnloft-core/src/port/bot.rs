@@ -79,6 +79,15 @@ pub fn bot(ctx: &mut Ctx<'_>) -> Result<(), Failure> {
             if let Some(p) = bots::host_node_problem() {
                 problems.push(p);
             }
+            // asked only once the server itself would take bots: the library is loaded to answer
+            let support = if problems.is_empty() {
+                bots::version_support(ctx.layout, name, res.version.as_deref())
+            } else {
+                None
+            };
+            if let Some(message) = support.as_ref().and_then(|s| s.message.clone()) {
+                problems.push(message);
+            }
             if is_true(ctx.args.get("json")) {
                 let data = json!({
                     "name": name,
@@ -88,6 +97,8 @@ pub fn bot(ctx: &mut Ctx<'_>) -> Result<(), Failure> {
                     "minecraftVersion": res.version,
                     "mineflayer": have.as_ref().map(|h| h.version.clone()),
                     "maxBots": bots::MAX_BOTS,
+                    "supported": support.as_ref().map(|s| s.supported),
+                    "supportedUpTo": support.as_ref().map(|s| s.latest.clone()),
                 });
                 let line = match problems.first() {
                     None => json_line("bot", Some(&data), None),
@@ -236,7 +247,7 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(
             out,
-            "{\"schemaVersion\":1,\"command\":\"bot\",\"ok\":false,\"data\":{\"name\":\"offline\",\"ok\":false,\"problems\":[\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\",\"mineflayer is not installed yet: run \\\"spawnloft bot setup\\\" (about 500 MB)\"],\"warnings\":[],\"minecraftVersion\":\"1.21.4\",\"mineflayer\":null,\"maxBots\":5},\"error\":{\"code\":\"BOTS_REFUSED\",\"message\":\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\"}}\n"
+            "{\"schemaVersion\":1,\"command\":\"bot\",\"ok\":false,\"data\":{\"name\":\"offline\",\"ok\":false,\"problems\":[\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\",\"mineflayer is not installed yet: run \\\"spawnloft bot setup\\\" (about 500 MB)\"],\"warnings\":[],\"minecraftVersion\":\"1.21.4\",\"mineflayer\":null,\"maxBots\":5,\"supported\":null,\"supportedUpTo\":null},\"error\":{\"code\":\"BOTS_REFUSED\",\"message\":\"\\\"offline\\\" is not running. Start it first: spawnloft start offline\"}}\n"
         );
 
         // a scenario that cannot be read: one envelope, exit 1, before any server is touched
