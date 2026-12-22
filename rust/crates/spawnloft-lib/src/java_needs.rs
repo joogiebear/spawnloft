@@ -214,8 +214,7 @@ pub fn needs_for(data_root: &str, mc: Option<&str>, software: &str) -> Option<u3
 /// the frozen Node records never made these requests or wrote the cache (declared difference
 /// `java-needs-upstream`). This module's unit tests cover the questions and the cache.
 fn held_by_the_rig() -> bool {
-    cfg!(feature = "test-hooks")
-        && std::env::var_os("SPAWNLOFT_TEST_NO_JAVA_NEEDS").is_some_and(|v| v == "1")
+    cfg!(feature = "test-hooks") && std::env::var_os("SPAWNLOFT_TEST_NO_JAVA_NEEDS").is_some_and(|v| v == "1")
 }
 
 /// [`needs_for`] with the fetch given, for tests.
