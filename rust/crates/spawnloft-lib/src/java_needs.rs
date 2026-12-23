@@ -305,6 +305,74 @@ fn write_cache(data_root: &str, all: &Value) -> std::io::Result<()> {
     done
 }
 
+/// Where SpigotMC publishes each version's build file, `javaVersions` among it.
+const SPIGOT_VERSIONS: &str = "https://hub.spigotmc.org/versions/";
+
+/// The Java majors in a SpigotMC version file's `javaVersions`: two class-file versions, the
+/// oldest and newest BuildTools accepts (65 is Java 21). Anything else is not believed.
+pub fn parse_build_range(file: &Value) -> Option<(u32, u32)> {
+    let pair = file.get("javaVersions")?.as_array()?;
+    let [low, high] = pair.as_slice() else {
+        return None;
+    };
+    let major = |v: &Value| {
+        let n = v.as_u64()?.checked_sub(44)?;
+        accept(Some(&json!(n)))
+    };
+    let (low, high) = (major(low)?, major(high)?);
+    (low <= high).then_some((low, high))
+}
+
+/// The Java range BuildTools accepts to compile `mc` for `software`, from SpigotMC's version
+/// file: `None` for anything but Spigot and CraftBukkit, when the jar is already built (no
+/// build, so no cap), and when SpigotMC cannot be read (then BuildTools cannot be fetched
+/// either, and says so itself). Not saved: SpigotMC has raised a version's cap after release.
+pub fn build_range(jars_dir: &str, mc: Option<&str>, software: &str) -> Option<(u32, u32)> {
+    if held_by_the_rig() {
+        return None;
+    }
+    build_range_with(jars_dir, mc, software, &fetch_within_limit)
+}
+
+/// [`build_range`] with the fetch given, for tests.
+pub fn build_range_with(
+    jars_dir: &str,
+    mc: Option<&str>,
+    software: &str,
+    fetch: FetchJson<'_>,
+) -> Option<(u32, u32)> {
+    if !matches!(software, "spigot" | "craftbukkit") {
+        return None;
+    }
+    let mc = trimmed(mc)?;
+    if !crate::client::version::is_safe_version_id(mc) {
+        return None;
+    }
+    if Path::new(jars_dir).join(format!("{software}-{mc}.jar")).exists() {
+        return None;
+    }
+    let url = format!(
+        "{SPIGOT_VERSIONS}{}.json",
+        crate::client::harness_index::encode_uri_component(mc)
+    );
+    parse_build_range(&fetch(&url, "hub.spigotmc.org").ok()?)
+}
+
+/// [`needs_for`] raised to the oldest Java BuildTools accepts, and the newest it accepts: what
+/// a new server's Java is picked by.
+pub fn needs_and_most(
+    data_root: &str,
+    jars_dir: &str,
+    mc: Option<&str>,
+    software: &str,
+) -> (Option<u32>, Option<u32>) {
+    let needs = needs_for(data_root, mc, software);
+    match build_range(jars_dir, mc, software) {
+        Some((low, high)) => (combine(needs, [Some(low)]), Some(high)),
+        None => (needs, None),
+    }
+}
+
 /// [`needs_for`] for the data root this process uses.
 pub fn needs_for_here(mc: Option<&str>, software: &str) -> Option<u32> {
     needs_for(&crate::paths::resolve_data_root().to_string_lossy(), mc, software)
@@ -563,5 +631,57 @@ mod tests {
             [Some(29), Some(29), Some(25)]
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn spigots_java_range_is_read_from_its_version_file() {
+        // javaVersions are class-file versions: 65 is Java 21
+        assert_eq!(
+            parse_build_range(&json!({ "javaVersions": [65, 68] })),
+            Some((21, 24))
+        );
+        assert_eq!(
+            parse_build_range(&json!({ "javaVersions": [52, 60] })),
+            Some((8, 16))
+        );
+        assert_eq!(parse_build_range(&json!({ "name": "4647" })), None);
+        assert_eq!(parse_build_range(&json!({ "javaVersions": [65] })), None);
+        assert_eq!(parse_build_range(&json!({ "javaVersions": [68, 65] })), None);
+        assert_eq!(parse_build_range(&json!({ "javaVersions": ["65", 68] })), None);
+        assert_eq!(parse_build_range(&json!({ "javaVersions": [30, 68] })), None);
+
+        let jars = temp("spigot-range");
+        let asked = std::sync::Mutex::new(Vec::<String>::new());
+        let hub = |url: &str, _: &str| -> Result<Value, Failure> {
+            asked.lock().unwrap().push(url.to_string());
+            match url {
+                "https://hub.spigotmc.org/versions/1.21.4.json" => Ok(json!({ "javaVersions": [65, 68] })),
+                _ => Err(Failure::user("hub.spigotmc.org answered 404")),
+            }
+        };
+        assert_eq!(
+            build_range_with(&jars, Some("1.21.4"), "spigot", &hub),
+            Some((21, 24))
+        );
+        assert_eq!(
+            build_range_with(&jars, Some(" 1.21.4 "), "craftbukkit", &hub),
+            Some((21, 24))
+        );
+        // offline or unknown: no cap, BuildTools speaks for itself
+        assert_eq!(build_range_with(&jars, Some("1.8.8"), "spigot", &hub), None);
+        // nothing is asked for other software, odd versions, or a jar already built
+        let before = asked.lock().unwrap().len();
+        assert_eq!(build_range_with(&jars, Some("1.21.4"), "paper", &hub), None);
+        assert_eq!(build_range_with(&jars, Some("../x"), "spigot", &hub), None);
+        assert_eq!(build_range_with(&jars, None, "spigot", &hub), None);
+        std::fs::write(Path::new(&jars).join("spigot-1.21.4.jar"), b"jar").unwrap();
+        assert_eq!(build_range_with(&jars, Some("1.21.4"), "spigot", &hub), None);
+        assert_eq!(asked.lock().unwrap().len(), before);
+        // CraftBukkit's jar is its own
+        assert_eq!(
+            build_range_with(&jars, Some("1.21.4"), "craftbukkit", &hub),
+            Some((21, 24))
+        );
+        let _ = std::fs::remove_dir_all(&jars);
     }
 }

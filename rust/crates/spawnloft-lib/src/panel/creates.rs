@@ -206,6 +206,7 @@ fn make(
             java: java::pick_java(
                 text(body, "java").as_deref(),
                 crate::java_needs::needs_for(&layout.data_root, Some(&mc), "neoforge"),
+                None,
                 force,
                 &format!("Minecraft {mc}"),
             )?,
@@ -231,11 +232,13 @@ fn make(
         .filter(|v| js::truthy(Some(v)))
         .map(|v| js::string(Some(v)));
     // pick Java before downloading so an unrunnable version is refused now, not at first start
+    let (needs, most) = version.as_deref().map_or((None, None), |v| {
+        crate::java_needs::needs_and_most(&layout.data_root, &layout.jars_dir, Some(v), loader)
+    });
     let chosen = java::pick_java(
         text(body, "java").as_deref(),
-        version
-            .as_deref()
-            .and_then(|v| crate::java_needs::needs_for(&layout.data_root, Some(v), loader)),
+        needs,
+        most,
         force,
         &version
             .as_deref()

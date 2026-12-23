@@ -460,6 +460,44 @@ pub fn java_for(needs: u32) -> Option<Found> {
         .find(|j| j.probe.major.is_some_and(|m| m >= needs))
 }
 
+/// Whether `javac` sits beside a Java found at `path`. The `java` on PATH counts as one: the
+/// build checks it before it runs.
+fn beside_javac(path: &str) -> bool {
+    if path == "java" {
+        return true;
+    }
+    let exe = if cfg!(windows) { "javac.exe" } else { "javac" };
+    std::path::Path::new(path)
+        .parent()
+        .is_some_and(|dir| dir.join(exe).is_file())
+}
+
+/// The Java a build takes from `all` (newest first): the newest from `needs` to `most`, a JDK
+/// before a JRE, since a JRE cannot compile.
+pub fn pick_within(all: &[Found], needs: u32, most: u32) -> Option<Found> {
+    let fits: Vec<&Found> = all
+        .iter()
+        .filter(|j| j.probe.major.is_some_and(|m| m >= needs && m <= most))
+        .collect();
+    fits.iter()
+        .find(|j| beside_javac(&j.path))
+        .or_else(|| fits.first())
+        .map(|j| (*j).clone())
+}
+
+/// The Java majors that have long-term support, for the one a message suggests installing.
+const LTS: [u32; 5] = [8, 11, 17, 21, 25];
+
+/// The Java to suggest for a build that takes `needs` to `most`: the newest LTS in the range,
+/// else the newest it takes.
+pub fn suggest_within(needs: u32, most: u32) -> u32 {
+    LTS.iter()
+        .rev()
+        .copied()
+        .find(|m| *m >= needs && *m <= most)
+        .unwrap_or(most)
+}
+
 /// What `health()` answers: the probe of the Java SpawnLoft would use (or, when there is none,
 /// of the one on PATH), where it is, whether PATH has it, every Java found, and one sentence.
 #[derive(Debug, Clone)]
@@ -656,9 +694,15 @@ pub fn is_script(bin: &str) -> bool {
 /// (unless `force`); otherwise the newest installed Java that fits wins. None new enough is
 /// refused with the code `java-too-old` (the panel offers to override), or with `force` the best
 /// is used. No Java at all is not refused here: start says so.
+///
+/// `most` is the newest Java that SpigotMC's BuildTools accepts for the version, for Spigot and
+/// CraftBukkit, which are compiled here: the newest Java from `needs` to `most` is taken, a JDK
+/// first. When every Java here is newer, the refusal has the code `java-too-new` and names the
+/// JDK to install; an explicit Java above `most` is refused unless `force`.
 pub fn pick_java(
     explicit: Option<&str>,
     needs: Option<u32>,
+    most: Option<u32>,
     force: bool,
     what: &str,
 ) -> Result<String, crate::failure::Failure> {
@@ -667,6 +711,12 @@ pub fn pick_java(
         message,
         code: Some("java-too-old".into()),
     };
+    let too_new = |message: String| Failure::User {
+        message,
+        code: Some("java-too-new".into()),
+    };
+    // a cap under the floor is upstream nonsense: no cap then
+    let most = most.filter(|m| needs.is_none_or(|n| *m >= n));
     if let Some(explicit) = explicit.filter(|e| !e.is_empty()) {
         let state = probe(explicit);
         if !state.found {
@@ -683,15 +733,47 @@ pub fn pick_java(
                 "{what} needs Java {needs}, and {explicit} is Java {have}. Pick a newer Java, or pass --force to use it anyway."
             )));
         }
+        if let (Some(most), Some(have)) = (most, state.major)
+            && have > most
+            && !force
+        {
+            let from = needs.unwrap_or(most);
+            return Err(too_new(format!(
+                "SpigotMC builds {what} with Java {from} to {most} only, and {explicit} is Java {have}. Pick a JDK {from} to {most}, or pass --force to try it anyway."
+            )));
+        }
         return Ok(explicit.to_string());
     }
     let Some(needs) = needs.filter(|n| *n != 0) else {
         return Ok(default_java().unwrap_or_else(|| "java".into()));
     };
-    if let Some(fit) = java_for(needs) {
-        return Ok(fit.path);
+    let found = discover();
+    if let Some(most) = most {
+        if let Some(fit) = pick_within(&found.all, needs, most) {
+            return Ok(fit.path);
+        }
+        if let Some(newest) = found
+            .all
+            .first()
+            .filter(|j| j.probe.major.is_some_and(|m| m > most))
+            && !force
+        {
+            let have = newest.probe.major.unwrap_or(most + 1);
+            let at = if newest.path == "java" {
+                String::new()
+            } else {
+                format!(" ({})", newest.path)
+            };
+            return Err(too_new(none_old_enough(what, needs, most, have, &at)));
+        }
+    } else if let Some(fit) = found
+        .all
+        .iter()
+        .find(|j| j.probe.major.is_some_and(|m| m >= needs))
+    {
+        return Ok(fit.path.clone());
     }
-    let Some(best) = discover().best else {
+    let Some(best) = found.best else {
         return Ok("java".into());
     };
     if force {
@@ -707,6 +789,21 @@ pub fn pick_java(
         format!(" ({})", best.path)
     };
     Err(too_old(none_new_enough(what, needs, &have, &at)))
+}
+
+/// The refusal when every Java on the machine is too new for BuildTools, naming the JDK to
+/// install.
+fn none_old_enough(what: &str, needs: u32, most: u32, have: u32, at: &str) -> String {
+    let suggest = suggest_within(needs, most);
+    let others = if needs == most {
+        String::new()
+    } else {
+        format!(" (or any JDK {needs} to {most})")
+    };
+    format!(
+        "SpigotMC builds {what} with Java {needs} to {most} only, and the newest Java on this machine is {have}{at}. Install JDK {suggest}{others} from {url} and try again, or give the path of one you have with --java.",
+        url = download_url_for_major(suggest)
+    )
 }
 
 /// The refusal when no Java on the machine is new enough, its link naming the Java needed.
@@ -813,5 +910,108 @@ mod tests {
         );
         assert_eq!(p.message, "Java did not answer within 8 seconds, twice.");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn found(path: &str, major: u32) -> Found {
+        Found {
+            path: path.into(),
+            source: "test".into(),
+            probe: Probe {
+                ok: true,
+                found: true,
+                major: Some(major),
+                version: Some(format!("{major}.0.1")),
+                arch: Some("x64".into()),
+                reason: "ok",
+                message: String::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_build_takes_the_newest_java_in_its_range_a_jdk_first() {
+        let dir = std::env::temp_dir().join(format!("sl-java-within-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (jdk21, jre24) = (dir.join("jdk21").join("bin"), dir.join("jre24").join("bin"));
+        std::fs::create_dir_all(&jdk21).unwrap();
+        std::fs::create_dir_all(&jre24).unwrap();
+        let exe = if cfg!(windows) { "javac.exe" } else { "javac" };
+        std::fs::write(jdk21.join(exe), b"").unwrap();
+        let p = |d: &std::path::Path| d.join("java").to_string_lossy().into_owned();
+        // newest first, as discover() answers
+        let all = vec![
+            found("/jdk25/bin/java", 25),
+            found(&p(&jre24), 24),
+            found(&p(&jdk21), 21),
+            found("/jdk17/bin/java", 17),
+        ];
+        assert_eq!(pick_within(&all, 21, 24).map(|f| f.path), Some(p(&jdk21)));
+        // no JDK in range: the newest JRE in range, and the build says it needs a JDK
+        assert_eq!(pick_within(&all[..2], 21, 24).map(|f| f.path), Some(p(&jre24)));
+        assert_eq!(
+            pick_within(&all, 25, 25).map(|f| f.path),
+            Some("/jdk25/bin/java".into())
+        );
+        assert_eq!(pick_within(&all[..1], 21, 24), None);
+        // the java on PATH is taken as a JDK; the build checks it
+        assert_eq!(
+            pick_within(&[found("java", 22), found(&p(&jdk21), 21)], 21, 24).map(|f| f.path),
+            Some("java".into())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_build_too_old_for_every_java_here_names_the_jdk_to_install() {
+        assert_eq!(suggest_within(21, 24), 21);
+        assert_eq!(suggest_within(21, 23), 21);
+        assert_eq!(suggest_within(17, 20), 17);
+        assert_eq!(suggest_within(21, 26), 25);
+        assert_eq!(suggest_within(22, 24), 24);
+        let m = none_old_enough("Minecraft 1.21.4", 21, 24, 25, " (/jdk25/bin/java)");
+        assert_eq!(
+            m,
+            "SpigotMC builds Minecraft 1.21.4 with Java 21 to 24 only, and the newest Java on this machine is 25 (/jdk25/bin/java). Install JDK 21 (or any JDK 21 to 24) from https://adoptium.net/temurin/releases/?version=21 and try again, or give the path of one you have with --java."
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_explicit_java_newer_than_the_build_takes_is_refused_unless_forced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sl-java-explicit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("java");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\necho 'openjdk version \"25.0.3\" 2026-01-20' >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = path.to_string_lossy().into_owned();
+        let refused = pick_java(Some(&bin), Some(21), Some(24), false, "Minecraft 1.21.4").unwrap_err();
+        match refused {
+            crate::failure::Failure::User { message, code } => {
+                assert_eq!(code.as_deref(), Some("java-too-new"));
+                assert!(
+                    message.starts_with("SpigotMC builds Minecraft 1.21.4 with Java 21 to 24 only"),
+                    "{message}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            pick_java(Some(&bin), Some(21), Some(24), true, "Minecraft 1.21.4").unwrap(),
+            bin
+        );
+        assert_eq!(
+            pick_java(Some(&bin), Some(21), Some(25), false, "Minecraft 1.21.11").unwrap(),
+            bin
+        );
+        assert_eq!(
+            pick_java(Some(&bin), Some(21), None, false, "Minecraft 1.21.4").unwrap(),
+            bin
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

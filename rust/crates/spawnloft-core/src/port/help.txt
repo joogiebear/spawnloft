@@ -46,6 +46,7 @@ INSTANCES
       --vanilla <version>            Mojang's own server jar (no plugins, no mods)
       --spigot | --craftbukkit <v>   Compiled here by BuildTools (needs a JDK, ~10 min)
       --build <n>                    A specific build, for the sources that number them
+      --java <path>                  The Java to run it on (and build with, for Spigot)
       --fabric <version>             Download Fabric for that version (mods, not plugins)
       --neoforge <version>           Install NeoForge for that version (mods, not plugins)
       --modpack <slug>               Build the whole server from a Modrinth modpack

@@ -266,9 +266,16 @@ fn pick_java(ctx: &Ctx<'_>, software: &str, version: &str) -> Result<String, Fai
         Some(Flag::Text(s)) if !s.is_empty() => Some(s.as_str()),
         _ => None,
     };
+    let (needs, most) = java_needs::needs_and_most(
+        &ctx.layout.data_root,
+        &ctx.layout.jars_dir,
+        Some(version),
+        software,
+    );
     java::pick_java(
         explicit,
-        java_needs::needs_for(&ctx.layout.data_root, Some(version), software),
+        needs,
+        most,
         truthy(ctx, "force"),
         &format!("Minecraft {version}"),
     )
