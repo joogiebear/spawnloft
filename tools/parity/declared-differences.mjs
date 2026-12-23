@@ -83,9 +83,17 @@ export const DECLARED = [
     id: 'java-needs-upstream',
     where: 'creating a server (`new --<software>`, the panel), a cross-version `upgrade`, and the panel\'s `/api/java/needs`',
     node: 'the Java a version needs from the built-in rule alone',
-    rust: 'also Mojang\'s version file (through the version manifest) and, for Paper and Folia, PaperMC\'s version page, each answer saved in `<data>/cache/java-needs.json`; the rule stays the floor and the offline answer',
+    rust: 'also Mojang\'s version file (through the version manifest) and, for Paper and Folia, PaperMC\'s version page, each answer saved in `<data>/cache/java-needs.json`; the rule stays the floor and the offline answer. For Spigot and CraftBukkit not yet built, SpigotMC\'s `versions/<v>.json` too, whose `javaVersions` caps the Java BuildTools is given (issue #311)',
     apply: null,
     held: 'the rig sets SPAWNLOFT_TEST_NO_JAVA_NEEDS=1, which only a test-hooks core reads, so the rule alone answers; spawnloft-lib java_needs.rs\'s unit tests cover the questions and the cache',
+  },
+  {
+    // issue #311: `new` took --java all along, but help never said so
+    id: 'help-new-java',
+    where: '`help`, under `new`',
+    node: 'no `--java` line',
+    rust: 'a `--java <path>` line after `--build <n>`',
+    apply: dropLines(/^\s+--java <path>\s+The Java to run it on/),
   },
   {
     id: 'collation-outside-ascii',
