@@ -1219,10 +1219,8 @@ pub fn fabric_fetch(
     }
     let total = a.length;
     let (tmp, size, _) = stream_to_part(a, Path::new(&dest), None, total)?;
-    // no published checksum: an HTML error page saved as a jar would be tiny. Fabric's
-    // installer 2.0.1 launcher is about 100 KB (1.x ones were over 150 KB), so the floor sits
-    // well under that
-    if size < 32 * 1024 {
+    // no published checksum: an HTML error page saved as a jar would be tiny
+    if size < 100 * 1024 {
         let _ = std::fs::remove_file(&tmp);
         return Err(Failure::user(format!(
             "the Fabric launcher download came back {}, which is not a server jar",
