@@ -460,16 +460,31 @@ pub fn java_for(needs: u32) -> Option<Found> {
         .find(|j| j.probe.major.is_some_and(|m| m >= needs))
 }
 
-/// Whether `javac` sits beside a Java found at `path`. The `java` on PATH counts as one: the
-/// build checks it before it runs.
+/// Whether `javac` sits beside a Java found at `path`. For the `java` on PATH, beside the file
+/// PATH finds or the one it links to (Linux links `/usr/bin/java` into its JDK or JRE folder).
 fn beside_javac(path: &str) -> bool {
-    if path == "java" {
-        return true;
+    beside_javac_on(path, std::env::var_os("PATH"))
+}
+
+/// [`beside_javac`] with PATH given, for tests.
+fn beside_javac_on(path: &str, path_var: Option<std::ffi::OsString>) -> bool {
+    let (java, javac) = if cfg!(windows) {
+        ("java.exe", "javac.exe")
+    } else {
+        ("java", "javac")
+    };
+    let has = |p: &std::path::Path| p.parent().is_some_and(|dir| dir.join(javac).is_file());
+    if path != "java" {
+        return has(std::path::Path::new(path));
     }
-    let exe = if cfg!(windows) { "javac.exe" } else { "javac" };
-    std::path::Path::new(path)
-        .parent()
-        .is_some_and(|dir| dir.join(exe).is_file())
+    let Some(found) = path_var.and_then(|dirs| {
+        std::env::split_paths(&dirs)
+            .map(|d| d.join(java))
+            .find(|p| p.is_file())
+    }) else {
+        return false;
+    };
+    has(&found) || std::fs::canonicalize(&found).is_ok_and(|real| has(&real))
 }
 
 /// The Java a build takes from `all` (newest first): the newest from `needs` to `most`, a JDK
@@ -801,7 +816,7 @@ fn none_old_enough(what: &str, needs: u32, most: u32, have: u32, at: &str) -> St
         format!(" (or any JDK {needs} to {most})")
     };
     format!(
-        "SpigotMC builds {what} with Java {needs} to {most} only, and the newest Java on this machine is {have}{at}. Install JDK {suggest}{others} from {url} and try again, or give the path of one you have with --java.",
+        "SpigotMC builds {what} with Java {needs} to {most} only, and the newest Java on this machine is {have}{at}. Install JDK {suggest}{others} from {url} and try again.",
         url = download_url_for_major(suggest)
     )
 }
@@ -953,11 +968,20 @@ mod tests {
             Some("/jdk25/bin/java".into())
         );
         assert_eq!(pick_within(&all[..1], 21, 24), None);
-        // the java on PATH is taken as a JDK; the build checks it
-        assert_eq!(
-            pick_within(&[found("java", 22), found(&p(&jdk21), 21)], 21, 24).map(|f| f.path),
-            Some("java".into())
-        );
+        // the java on PATH is a JDK when javac sits beside it, or beside the file it leads to
+        let java = if cfg!(windows) { "java.exe" } else { "java" };
+        std::fs::write(jre24.join(java), b"").unwrap();
+        std::fs::write(jdk21.join(java), b"").unwrap();
+        assert!(!beside_javac_on("java", Some(jre24.clone().into_os_string())));
+        assert!(beside_javac_on("java", Some(jdk21.clone().into_os_string())));
+        assert!(!beside_javac_on("java", None));
+        #[cfg(unix)]
+        {
+            let link = dir.join("usr-bin");
+            std::fs::create_dir_all(&link).unwrap();
+            std::os::unix::fs::symlink(jdk21.join("java"), link.join("java")).unwrap();
+            assert!(beside_javac_on("java", Some(link.into_os_string())));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -971,7 +995,7 @@ mod tests {
         let m = none_old_enough("Minecraft 1.21.4", 21, 24, 25, " (/jdk25/bin/java)");
         assert_eq!(
             m,
-            "SpigotMC builds Minecraft 1.21.4 with Java 21 to 24 only, and the newest Java on this machine is 25 (/jdk25/bin/java). Install JDK 21 (or any JDK 21 to 24) from https://adoptium.net/temurin/releases/?version=21 and try again, or give the path of one you have with --java."
+            "SpigotMC builds Minecraft 1.21.4 with Java 21 to 24 only, and the newest Java on this machine is 25 (/jdk25/bin/java). Install JDK 21 (or any JDK 21 to 24) from https://adoptium.net/temurin/releases/?version=21 and try again."
         );
     }
 
