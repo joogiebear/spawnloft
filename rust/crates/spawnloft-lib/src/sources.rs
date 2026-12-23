@@ -1091,6 +1091,9 @@ pub fn buildtools_build(
 // Fabric: the meta API's bundled server launcher
 
 const FABRIC_API: &str = "https://meta.fabricmc.net/v2";
+/// The smallest download taken for a Fabric server launcher. Real launchers have been about
+/// 100 KB to 180 KB; an error page is a few KB at most.
+const FABRIC_LAUNCHER_MIN_BYTES: u64 = 32 * 1024;
 
 fn fabric_api(url: &str) -> Result<Value, Failure> {
     let a = get(url, Some("application/json"), Some(Duration::from_secs(15)))
@@ -1219,8 +1222,10 @@ pub fn fabric_fetch(
     }
     let total = a.length;
     let (tmp, size, _) = stream_to_part(a, Path::new(&dest), None, total)?;
-    // no published checksum: an HTML error page saved as a jar would be tiny
-    if size < 100 * 1024 {
+    // no published checksum: an HTML error page saved as a jar would be tiny. The launcher itself
+    // is small and has shrunk before (installer 2.0.1 serves 99.9 KB), so the floor sits well
+    // under it
+    if size < FABRIC_LAUNCHER_MIN_BYTES {
         let _ = std::fs::remove_file(&tmp);
         return Err(Failure::user(format!(
             "the Fabric launcher download came back {}, which is not a server jar",
